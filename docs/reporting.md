@@ -1,7 +1,8 @@
 # Reporting data contract
 
 The collector stores typed facts in PostgreSQL; reports and the web API read them through the
-`rpt_*` views and helper functions defined in `db/changelog/changes/003-reporting-views.sql`.
+`rpt_*` views and helper functions defined in `db/changelog/changes/003-reporting-views.sql` and
+later changelog files.
 Those views are the stable contract: columns may be added, but not renamed or removed without a
 note here. Claude instances can use the `activity-dataviz` skill (`.claude/skills/`), which
 encodes the rules below.
@@ -30,6 +31,37 @@ Branches deleted or force-pushed before the first collection may be missing from
 | `rpt_daily_activity` | UTC day × identity | Convenience rollup of the above; commit metrics exclude merges. |
 | `rpt_unmapped_git_authors` | Git email | Emails without an alias plus candidate identities by display-name match (suggestions only). |
 | `rpt_collection_status` | source × scope | Coverage and freshness. |
+| `rpt_work_item_snapshot` | work item | Current state of epics, features, stories, bugs and tasks: `state_category`, assignee (merged identity), `parent_id`, `tags` (text array). Includes items that are gone. |
+| `rpt_work_item_findings` | quality rule × work item | Open and resolved data-quality findings; `detail` (jsonb) depends on the rule. |
+
+### Work item snapshot
+
+The snapshot holds what each work item looks like now. For history, such as when a task was
+completed, use `rpt_task_events`; the two are collected separately and can be joined on
+`(organization, project, work_item_id)`.
+
+- Filter on `gone_at IS NULL` for current work. Items deleted from the project or moved out of it
+  keep their row for a while, with a `gone_reason` of `deleted` or `not_listed`.
+- `state_category` is the Azure DevOps category (`Proposed`, `InProgress`, `Resolved`,
+  `Completed`, `Removed`), or `Unknown` when the state is not in the collected vocabulary. Leave
+  `Removed` out of totals and percentages.
+- `changed_at` is not a reliable change marker: moving an item to another parent can leave it
+  untouched.
+- An item can carry several values for one tag key, so count distinct items when grouping by tag.
+- An open finding has `resolved_at IS NULL`. Item columns are NULL once the item has left the snapshot.
+
+`work_item_tags` has one row per tag, with `key:value` tags split into `tag_key` (lowercase) and
+`tag_value`. For example, stories and bugs closed per release:
+
+```sql
+SELECT t.tag_value AS release,
+       count(*) FILTER (WHERE s.state_category = 'Completed') AS closed, count(*) AS total
+FROM rpt_work_item_snapshot s
+JOIN work_item_tags t USING (organization, project, work_item_id)
+WHERE t.tag_key = 'release' AND s.gone_at IS NULL AND s.state_category <> 'Removed'
+  AND s.work_item_type IN ('User Story', 'Bug')
+GROUP BY 1 ORDER BY 1;
+```
 
 ## Semantics
 
