@@ -36,7 +36,7 @@ func testStore(t *testing.T) *store.Store {
 	}
 	t.Cleanup(s.Close)
 	_, err = s.Pool.Exec(ctx, `TRUNCATE commits, commit_files, git_ref_tips, pull_requests, task_events, work_items,
-		sync_checkpoints, collection_run_sources, collection_runs, contributor_group_members, contributor_groups, identity_merges,
+		work_item_snapshot, sync_checkpoints, collection_run_sources, collection_runs, contributor_group_members, contributor_groups, identity_merges,
 		identity_aliases, repositories CASCADE;
 		DELETE FROM work_area_rules WHERE priority = 5;
 		DELETE FROM identities WHERE identity_id NOT IN ('unassigned', 'unknown');
@@ -431,6 +431,16 @@ func TestCollectorEndToEnd(t *testing.T) {
 	}
 	if err := c.Run(ctx, Request{Mode: ModeScheduled}); err == nil || Classify(err) != "config" {
 		t.Fatalf("fixture database accepted: %v", err)
+	}
+	// Board fixtures alone are enough to block it.
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM app_metadata WHERE key = 'dataset';
+		INSERT INTO work_item_snapshot (organization, project, work_item_id, work_item_type, title, state,
+			assignee_identity_id, created_at, changed_at, revision, is_fixture)
+		VALUES ('fixture', 'FIXTURE', 1, 'Epic', 'Fixture epic', 'New', 'unassigned', now(), now(), 1, true)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Run(ctx, Request{Mode: ModeScheduled}); err == nil || Classify(err) != "config" {
+		t.Fatalf("fixture snapshot accepted: %v", err)
 	}
 }
 
