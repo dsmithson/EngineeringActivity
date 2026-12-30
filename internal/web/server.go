@@ -182,6 +182,9 @@ var definitions = map[string]string{
 	"aiMarkedCommits": "Commits whose message carries an AI co-author trailer or tool banner. A lower bound: many people strip these markers",
 }
 
+// activitySources are the collector sources whose checkpoints bound the activity charts.
+var activitySources = map[string]bool{"commits": true, "pull_requests": true, "tasks": true}
+
 // maxBuckets bounds query cost per bucket unit.
 var maxBuckets = map[string]int{"hour": 24 * 93, "day": 3 * 370, "week": 6 * 53, "month": 10 * 12}
 
@@ -358,6 +361,11 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, src := range resp.Sources {
+		// Only the sources behind the activity charts bound the collected range. The work
+		// item snapshot has its own cadence and a first full read that is not history.
+		if !activitySources[src.Source] {
+			continue
+		}
 		if src.CoverageStart != nil && (resp.CollectedFrom == nil || src.CoverageStart.After(*resp.CollectedFrom)) {
 			cs := *src.CoverageStart
 			resp.CollectedFrom = &cs

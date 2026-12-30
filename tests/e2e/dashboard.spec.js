@@ -300,7 +300,7 @@ test('collection status lists one source per line and flags a failed source', as
   test.skip(data.demo, 'The in-memory demo has no collection sources');
   const status = page.getByRole('status');
   await expect(status.locator('.status-head')).toHaveText(/^Collection healthy/);
-  await expect(status.locator('div', { hasText: /^(Commits|Pull requests|Tasks) \(/ })).toHaveCount(data.sources.length);
+  await expect(status.locator('div', { hasText: /^(Commits|Pull requests|Tasks|Work items) \(/ })).toHaveCount(data.sources.length);
   // Simulate one failed source: the headline and only that line turn into warnings.
   const broken = structuredClone(data);
   broken.sources[0] = { ...broken.sources[0], outcome: 'failed', errorClass: 'network' };

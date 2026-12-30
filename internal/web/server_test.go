@@ -338,3 +338,33 @@ func TestCollectedFromIsLatestCoverageStart(t *testing.T) {
 		t.Fatalf("collectedFrom %v", resp.CollectedFrom)
 	}
 }
+
+// The work item snapshot has its own cadence: a stale or suspended snapshot job, or its first
+// full read, must not move the range the activity charts treat as collected.
+func TestCollectedRangeIgnoresWorkItemsSource(t *testing.T) {
+	from := fixedNow.AddDate(-2, 0, 0)
+	through := fixedNow.Truncate(time.Hour)
+	base := []store.SourceStatus{
+		{Source: "commits", Scope: "x", CoverageStart: &from, Watermark: &through},
+		{Source: "tasks", Scope: "p", CoverageStart: &from, Watermark: &through},
+	}
+	staleMark := fixedNow.Add(-72 * time.Hour)
+	recentStart := fixedNow.Add(-time.Hour)
+	for name, extra := range map[string]store.SourceStatus{
+		"stale watermark":       {Source: "work_items", Scope: "p", CoverageStart: &from, Watermark: &staleMark},
+		"recent coverage start": {Source: "work_items", Scope: "p", CoverageStart: &recentStart, Watermark: &through},
+	} {
+		r := &fakeReader{sources: append(append([]store.SourceStatus{}, base...), extra)}
+		var resp ActivityResponse
+		_ = json.Unmarshal(do(newServer(r).Handler(), "/api/v1/activity?range=24m&tz=UTC").Body.Bytes(), &resp)
+		if resp.CollectedFrom == nil || !resp.CollectedFrom.Equal(from) {
+			t.Errorf("%s: collectedFrom %v", name, resp.CollectedFrom)
+		}
+		if resp.CollectedThrough == nil || !resp.CollectedThrough.Equal(through) {
+			t.Errorf("%s: collectedThrough %v", name, resp.CollectedThrough)
+		}
+		if len(resp.Sources) != 3 {
+			t.Errorf("%s: sources should still be listed, got %d", name, len(resp.Sources))
+		}
+	}
+}
