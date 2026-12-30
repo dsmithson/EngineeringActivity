@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dsmithson/EngineeringActivity/internal/boardtime"
 	"github.com/dsmithson/EngineeringActivity/internal/store"
 	"github.com/dsmithson/EngineeringActivity/internal/web"
 	"log/slog"
@@ -50,6 +51,10 @@ func run() error {
 		return fmt.Errorf("usage: dashboard [serve|healthcheck]")
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "web")
+	boardZone, err := boardtime.FromEnv()
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	demo := os.Getenv("DEMO_MODE") == "true"
@@ -86,7 +91,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("load data quality rules: %w", err)
 	}
-	app := &web.Server{Demo: demo, AzureDevOpsURL: adoURL, Rules: rules, Username: user, Password: password, Log: log, Version: version, Branding: web.Branding{
+	app := &web.Server{Demo: demo, AzureDevOpsURL: adoURL, BoardTimeZone: boardZone, Rules: rules, Username: user, Password: password, Log: log, Version: version, Branding: web.Branding{
 		Organization: os.Getenv("BRAND_ORGANIZATION"),
 		Team:         os.Getenv("BRAND_TEAM"),
 		Scope:        os.Getenv("BRAND_SCOPE"),
@@ -108,7 +113,7 @@ func run() error {
 		}()
 		log.Info("metrics listening", "addr", metricsAddr)
 	}
-	log.Info("dashboard listening", "addr", addr, "demo", demo, "version", version)
+	log.Info("dashboard listening", "addr", addr, "demo", demo, "version", version, "board_time_zone", app.BoardTimeZone.String())
 	return serve(ctx, server)
 }
 

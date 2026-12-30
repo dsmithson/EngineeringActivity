@@ -33,6 +33,20 @@ func TestCollectCommandPointsToCollector(t *testing.T) {
 	}
 }
 
+func TestBoardTimeZoneIsCheckedAtStartup(t *testing.T) {
+	previous := os.Args
+	os.Args = []string{"dashboard", "serve"}
+	t.Cleanup(func() { os.Args = previous })
+	t.Setenv("DEMO_MODE", "")
+	t.Setenv("DATABASE_URL", "postgres://invalid:invalid@127.0.0.1:1/invalid?connect_timeout=1")
+	for zone, want := range map[string]string{"Mars/Olympus": `BOARD_TIME_ZONE: "Mars/Olympus" is not`, "America/Denver": "connect to PostgreSQL", "": "connect to PostgreSQL"} {
+		t.Setenv("BOARD_TIME_ZONE", zone)
+		if err := run(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", zone, err, want)
+		}
+	}
+}
+
 func TestDemoBind(t *testing.T) {
 	for _, tc := range []struct {
 		addr   string

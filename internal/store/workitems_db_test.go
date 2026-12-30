@@ -300,6 +300,32 @@ func TestWorkItemsTagOnDatabase(t *testing.T) {
 		}
 		seen[v] = name
 	}
+	// The local date and the zone setting count, but not the time of day.
+	phoenix, err := time.LoadLocation("America/Phoenix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zoned := func(at string, loc *time.Location) string {
+		x := o
+		x.TimeZone = loc
+		if x.Today, err = time.Parse(time.RFC3339, at); err != nil {
+			t.Fatal(err)
+		}
+		return tag(x)
+	}
+	noon := zoned("2026-12-30T19:00:00Z", phoenix)
+	if zoned("2026-12-31T06:59:00Z", phoenix) != noon {
+		t.Error("the tag changed although the local date did not (it is already tomorrow in UTC)")
+	}
+	if zoned("2026-12-31T07:00:00Z", phoenix) == noon {
+		t.Error("the tag must change at local midnight")
+	}
+	if zoned("2026-12-30T19:00:00Z", time.UTC) == noon {
+		t.Error("the tag must change with the setting, also when the date is the same")
+	}
+	if zoned("2026-12-30T19:00:00Z", nil) != zoned("2026-12-30T19:00:00Z", time.UTC) {
+		t.Error("no zone means UTC")
+	}
 	// NULL versus empty must not collide (concat_ws would have dropped the NULL).
 	mustExec(t, s, `UPDATE work_item_snapshot SET area_path = '' WHERE project = 'DBAPI' AND work_item_id = 3`)
 	if tag(o) == base {

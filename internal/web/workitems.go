@@ -139,7 +139,7 @@ func (s *Server) workItems(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	o := store.WorkItemsOptions{IncludeRemoved: removed, IncludeGone: gone, Today: s.now()}
+	o := store.WorkItemsOptions{IncludeRemoved: removed, IncludeGone: gone, Today: s.now(), TimeZone: s.BoardTimeZone}
 	tag, err := s.DB.WorkItemsTag(ctx, o)
 	if err != nil {
 		s.fail(w, r, http.StatusServiceUnavailable, "Unable to read work items", err)
