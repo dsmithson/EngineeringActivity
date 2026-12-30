@@ -41,6 +41,7 @@ spec:
           args: ["serve"]
           env:
             {{- include "activity.dbEnv" . | nindent 12 }}
+            {{- include "activity.boardEnv" . | nindent 12 }}
             - name: LISTEN_ADDR
               value: "0.0.0.0:8080"
             - name: METRICS_ADDR
