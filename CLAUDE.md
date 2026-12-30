@@ -17,7 +17,7 @@ deploys it. See [README.md](README.md) for the tour and [docs/](docs) for depth.
 | `cmd/dashboard`, `internal/web` | Web/API server; static UI in `internal/web/static` (embedded with `go:embed`) |
 | `cmd/collector`, `internal/collector`, `internal/ado`, `internal/gitmirror`, `internal/facts` | Collection pipeline |
 | `internal/store` | PostgreSQL access (pgx); SQL aggregation for chart buckets |
-| `db/changelog` | Liquibase changelog: `001`–`005`; `004-dev-seed.sql` is sample data, context `@dev-seed` only |
+| `db/changelog` | Liquibase changelog: `001`–`006`; `003b`, `004` and `006b` are sample data, context `@dev-seed` only |
 | `helm/engineering-activity` | Chart; `deploy/values.example.yaml` is a template, never real values |
 | `tests/e2e` | Playwright suites (`dashboard.spec.js`, `claude.spec.js`) |
 | `scripts/` | Acceptance scripts, a read-only report query helper, screenshot tooling |

@@ -47,7 +47,8 @@ completed, use `rpt_task_events`; the two are collected separately and can be jo
   `Removed` out of totals and percentages.
 - `changed_at` is not a reliable change marker: moving an item to another parent can leave it
   untouched.
-- An item can carry several values for one tag key, so count distinct items when grouping by tag.
+- An item can carry several values for one tag key, and the same value twice in different spellings
+  (`release:3.2.0` and `release: 3.2.0`). Use `count(DISTINCT work_item_id)` when grouping by tag.
 - An open finding has `resolved_at IS NULL`. Item columns are NULL once the item has left the snapshot.
 
 `work_item_tags` has one row per tag, with `key:value` tags split into `tag_key` (lowercase) and
@@ -55,7 +56,8 @@ completed, use `rpt_task_events`; the two are collected separately and can be jo
 
 ```sql
 SELECT t.tag_value AS release,
-       count(*) FILTER (WHERE s.state_category = 'Completed') AS closed, count(*) AS total
+       count(DISTINCT s.work_item_id) FILTER (WHERE s.state_category = 'Completed') AS closed,
+       count(DISTINCT s.work_item_id) AS total
 FROM rpt_work_item_snapshot s
 JOIN work_item_tags t USING (organization, project, work_item_id)
 WHERE t.tag_key = 'release' AND s.gone_at IS NULL AND s.state_category <> 'Removed'
