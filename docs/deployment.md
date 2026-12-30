@@ -148,6 +148,21 @@ The first backfill also clones the full mirror (a large monorepo can take hours)
 `backfill.id`. A one-off scheduled-style run is
 `kubectl create job --from=cronjob/activity-collector activity-manual-<n>`.
 
+### Repository with the same name as the project
+
+Versions up to 0.4.1 deleted the task checkpoint whenever they looked up a repository with the
+same name as the project. Task history is still in the database, but its recorded coverage starts
+only about a week back, so the dashboard shows older periods as before collection coverage. If this
+applies to you, run the collector once after upgrading, with the hourly CronJob suspended
+(`collector.suspend=true`), because only one of the two can run at a time:
+
+```
+--mode backfill --sources tasks --months 24
+```
+
+Use as many months as your original backfill, and resume the CronJob afterwards. The chart's
+backfill Job also works, but it re-reads commits and pull requests too.
+
 ## 5. Seeding a cluster database from a local backfill
 
 If you already ran a backfill locally (`compose.live.yaml`, see
@@ -201,6 +216,15 @@ every item when iterations were added, renamed, moved or removed.
   `BOARD_WORK_ITEM_TYPES`, run once with
   `--mode reconcile --sources work_items --confirm-mass-deletion`.
 
+  The daily full read stays due after a refusal, so every later scheduled run tries it again and is
+  refused too, until access returns or someone confirms. **The board stops updating until then.**
+  That is deliberate: old data is better than a board that has quietly lost items. You can
+  recognize it by failed `work_items` runs with this error class, a watermark that no longer moves,
+  and a log message with the number of items.
+
+  The check covers full reads only. It does not catch items that disappear in the normal runs
+  between them, or access that is lost gradually, a little under the limit each day. Alert on an
+  unusually high `gone` count in the logs as well.
 - **Error class `quality_rules`:** a data-quality rule failed, or a statement ran longer than 30
   seconds. The work items were saved and collection continues, but the findings are from the last
   successful evaluation. The run is recorded as `partial` and exits nonzero, while the source stays
