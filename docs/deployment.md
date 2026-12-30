@@ -173,7 +173,7 @@ Both databases must be at the same changelog version: run the same image tag loc
 
 - **Collector logs** are JSON lines: `kubectl -n activity logs job/<job>`. Each source logs
   `outcome`, `window_start`/`window_end`, `fetched`/`inserted`/`updated`/`unchanged`,
-  `unknown_stats`, `retries`/`throttles` and a bounded `error_class` (`auth`, `throttled`, `git`,
+  `unknown_stats`, `requests`/`retries`/`throttles` and a bounded `error_class` (`auth`, `throttled`, `git`,
   `database`, `config`, …). No tokens or payloads are logged.
 - **Status API:** `kubectl -n activity port-forward svc/activity-web 8080:80`, then
   `GET /api/v1/status` (Basic auth): per-source watermark, coverage start, last success and outcome.

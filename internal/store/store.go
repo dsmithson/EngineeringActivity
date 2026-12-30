@@ -489,8 +489,9 @@ type RunSource struct {
 	Fetched                int
 	Counts                 Counts
 	UnknownStats           int
-	Retries, Throttles     int
-	ErrorClass             string
+	// Requests counts Azure DevOps calls, including retries.
+	Requests, Retries, Throttles int
+	ErrorClass                   string
 }
 
 // RefreshWorkAreas tags commits whose work-area tags are missing or stale (see
@@ -533,14 +534,14 @@ func (s *Store) RecordRunSource(ctx context.Context, runID string, r RunSource) 
 		errClass = r.ErrorClass
 	}
 	_, err := s.Pool.Exec(ctx, `INSERT INTO collection_run_sources (run_id, source, scope, started_at, finished_at, window_start, window_end,
-			outcome, fetched, inserted, updated, unchanged, unknown_stats, retries, throttles, error_class)
-		VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			outcome, fetched, inserted, updated, unchanged, unknown_stats, requests, retries, throttles, error_class)
+		VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		ON CONFLICT (run_id, source, scope) DO UPDATE SET finished_at = CURRENT_TIMESTAMP, outcome = excluded.outcome,
 			fetched = excluded.fetched, inserted = excluded.inserted, updated = excluded.updated, unchanged = excluded.unchanged,
-			unknown_stats = excluded.unknown_stats, retries = excluded.retries, throttles = excluded.throttles,
+			unknown_stats = excluded.unknown_stats, requests = excluded.requests, retries = excluded.retries, throttles = excluded.throttles,
 			error_class = excluded.error_class`,
 		runID, r.Source, r.Scope, r.StartedAt, r.WindowStart, r.WindowEnd, r.Outcome, r.Fetched, r.Counts.Inserted,
-		r.Counts.Updated, r.Counts.Unchanged, r.UnknownStats, r.Retries, r.Throttles, errClass)
+		r.Counts.Updated, r.Counts.Unchanged, r.UnknownStats, r.Requests, r.Retries, r.Throttles, errClass)
 	return err
 }
 

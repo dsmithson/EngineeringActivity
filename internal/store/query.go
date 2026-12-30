@@ -316,11 +316,13 @@ type SourceMetrics struct {
 	SourceStatus
 	LastRun                     *RunTotals
 	Totals                      map[string]int64 // outcome -> total source runs
+	Requests                    *int64           // over the runs that counted them; nil if none did
 	Retries, Throttles, Fetched int64
 }
 
 type RunTotals struct {
 	Fetched, Inserted, Updated, Unchanged, Unknown, Retries, Throttles int64
+	Requests                                                           *int64 // nil if the run did not count them
 	DurationSeconds                                                    float64
 	Outcome                                                            string
 }
@@ -345,7 +347,7 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	for i := range snap.Sources {
 		bySource[snap.Sources[i].Source+"\x00"+snap.Sources[i].Scope] = &snap.Sources[i]
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT source, scope, outcome, count(*), sum(retries), sum(throttles), sum(fetched)
+	rows, err := s.Pool.Query(ctx, `SELECT source, scope, outcome, count(*), sum(requests), sum(retries), sum(throttles), sum(fetched)
 		FROM collection_run_sources WHERE outcome <> 'running' GROUP BY source, scope, outcome`)
 	if err != nil {
 		return snap, err
@@ -353,12 +355,19 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	for rows.Next() {
 		var source, scope, outcome string
 		var n, retries, throttles, fetched int64
-		if err := rows.Scan(&source, &scope, &outcome, &n, &retries, &throttles, &fetched); err != nil {
+		var requests *int64 // NULL when no run in the group counted them
+		if err := rows.Scan(&source, &scope, &outcome, &n, &requests, &retries, &throttles, &fetched); err != nil {
 			rows.Close()
 			return snap, err
 		}
 		if m := bySource[source+"\x00"+scope]; m != nil {
 			m.Totals[outcome] += n
+			if requests != nil {
+				if m.Requests == nil {
+					m.Requests = new(int64)
+				}
+				*m.Requests += *requests
+			}
 			m.Retries += retries
 			m.Throttles += throttles
 			m.Fetched += fetched
@@ -369,7 +378,7 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 		return snap, err
 	}
 	rows, err = s.Pool.Query(ctx, `SELECT DISTINCT ON (source, scope) source, scope, fetched, inserted, updated, unchanged, unknown_stats,
-			retries, throttles, extract(epoch FROM finished_at - started_at), outcome
+			requests, retries, throttles, extract(epoch FROM finished_at - started_at), outcome
 		FROM collection_run_sources WHERE finished_at IS NOT NULL AND outcome <> 'skipped' ORDER BY source, scope, finished_at DESC`)
 	if err != nil {
 		return snap, err
@@ -377,7 +386,7 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	for rows.Next() {
 		var source, scope string
 		var t RunTotals
-		if err := rows.Scan(&source, &scope, &t.Fetched, &t.Inserted, &t.Updated, &t.Unchanged, &t.Unknown, &t.Retries, &t.Throttles, &t.DurationSeconds, &t.Outcome); err != nil {
+		if err := rows.Scan(&source, &scope, &t.Fetched, &t.Inserted, &t.Updated, &t.Unchanged, &t.Unknown, &t.Requests, &t.Retries, &t.Throttles, &t.DurationSeconds, &t.Outcome); err != nil {
 			rows.Close()
 			return snap, err
 		}

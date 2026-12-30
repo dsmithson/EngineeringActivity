@@ -586,6 +586,55 @@ func TestJobsWriteIdentitiesWithoutDeadlock(t *testing.T) {
 	}
 }
 
+func TestRequestCounts(t *testing.T) {
+	b := newBoardTest(t)
+	ctx := context.Background()
+	b.fake.items[1] = boardItem(1, "Bug", nil)
+	recorded := `SELECT string_agg(coalesce(requests::text, 'NULL'), ',' ORDER BY finished_at) FROM collection_run_sources WHERE source = 'work_items'`
+	metric := func(source string) string {
+		t.Helper()
+		snap, err := b.db.Metrics(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range snap.Sources {
+			if s.Source == source {
+				total, last := "unknown", "unknown"
+				if s.Requests != nil {
+					total = fmt.Sprint(*s.Requests)
+				}
+				if s.LastRun != nil && s.LastRun.Requests != nil {
+					last = fmt.Sprint(*s.LastRun.Requests)
+				}
+				return "total " + total + ", last run " + last
+			}
+		}
+		return "no such source"
+	}
+
+	// Runs recorded before requests were counted. Neither may turn into a zero, and a group of
+	// nothing but such runs must not break the export.
+	if _, err := b.db.Pool.Exec(ctx, `INSERT INTO sync_checkpoints (source, scope) VALUES ('work_items', 'proj'), ('tasks', 'proj');
+		INSERT INTO collection_runs (run_id, mode, started_at, outcome) VALUES ('00000000-0000-4000-8000-000000000001', 'scheduled', now() - interval '1 day', 'success');
+		INSERT INTO collection_run_sources (run_id, source, scope, started_at, finished_at, outcome)
+		SELECT '00000000-0000-4000-8000-000000000001', s, 'proj', now() - interval '1 day', now() - interval '1 day', 'success' FROM unnest(ARRAY['work_items', 'tasks']) s`); err != nil {
+		t.Fatal(err)
+	}
+	b.want("old run", b.text(recorded), "NULL")
+	b.want("metric for old runs only", metric("work_items"), "total unknown, last run unknown")
+
+	b.fake.onBatch = func() { b.c.Counters.Requests.Add(5) }
+	b.run(snapshotOnly)
+	b.fake.changed = []int{1}
+	b.fake.onBatch = func() { b.c.Counters.Requests.Add(3) }
+	b.run(snapshotOnly)
+	b.fake.changed = nil // no batch is read, so this run counts a real zero
+	b.run(snapshotOnly)
+	b.want("recorded", b.text(recorded), "NULL,5,3,0")
+	b.want("metric", metric("work_items"), "total 8, last run 0")
+	b.want("metric for an uncounted source", metric("tasks"), "total unknown, last run unknown")
+}
+
 func TestSnapshotRequestAndWindow(t *testing.T) {
 	cfg := Config{Overlap: 2 * time.Hour, ReconcileEvery: 24 * time.Hour}
 	now := time.Date(2026, 10, 15, 13, 5, 0, 0, time.UTC)

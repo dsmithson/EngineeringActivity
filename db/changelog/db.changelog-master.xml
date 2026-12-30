@@ -12,4 +12,5 @@
     <include file="changes/005-work-areas.sql" relativeToChangelogFile="true"/>
     <include file="changes/006-work-item-snapshot.sql" relativeToChangelogFile="true"/>
     <include file="changes/006b-board-seed.sql" relativeToChangelogFile="true"/>
+    <include file="changes/007-collection-requests.sql" relativeToChangelogFile="true"/>
 </databaseChangeLog>

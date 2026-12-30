@@ -264,6 +264,7 @@ func (c *Collector) runSource(ctx context.Context, log *slog.Logger, runID strin
 		err = fn(ctx, w, &res.RunSource)
 	}
 	if c.Counters != nil {
+		res.Requests = int(c.Counters.Requests.Load() - requests0)
 		res.Retries = int(c.Counters.Retries.Load() - retries0)
 		res.Throttles = int(c.Counters.Throttles.Load() - throttles0)
 	}
@@ -285,11 +286,8 @@ func (c *Collector) runSource(ctx context.Context, log *slog.Logger, runID strin
 		slog.Error("recording source summary failed", "error_class", Classify(rerr))
 	}
 	attrs := []any{"outcome", res.Outcome, "fetched", res.Fetched, "inserted", res.Counts.Inserted, "updated", res.Counts.Updated,
-		"unchanged", res.Counts.Unchanged, "unknown_stats", res.UnknownStats, "retries", res.Retries, "throttles", res.Throttles,
+		"unchanged", res.Counts.Unchanged, "unknown_stats", res.UnknownStats, "requests", res.Requests, "retries", res.Retries, "throttles", res.Throttles,
 		"duration_ms", c.Now().Sub(res.StartedAt).Milliseconds()}
-	if c.Counters != nil {
-		attrs = append(attrs, "requests", c.Counters.Requests.Load()-requests0)
-	}
 	if res.WindowStart != nil {
 		attrs = append(attrs, "window_start", res.WindowStart.Format(time.RFC3339), "window_end", res.WindowEnd.Format(time.RFC3339), "reconciled", w.Reconciled)
 	}

@@ -255,6 +255,12 @@ func writeCollector(b *strings.Builder, snap MetricsSnapshotView, now time.Time)
 			fmt.Fprintf(b, "activity_source_runs_total{%s,outcome=%q} %d\n", labels(s.Source, s.ScopeName), o, s.Totals[o])
 		}
 	}
+	counter("activity_source_requests_total", "Persisted Azure DevOps requests per source, including retries. Absent until a run has counted them.")
+	for _, s := range snap.Sources {
+		if s.Requests != nil {
+			fmt.Fprintf(b, "activity_source_requests_total{%s} %d\n", labels(s.Source, s.ScopeName), *s.Requests)
+		}
+	}
 	counter("activity_source_retries_total", "Persisted Azure DevOps request retries per source.")
 	for _, s := range snap.Sources {
 		fmt.Fprintf(b, "activity_source_retries_total{%s} %d\n", labels(s.Source, s.ScopeName), s.Retries)

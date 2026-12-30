@@ -179,13 +179,16 @@ func TestReaderErrorsAreNotLeaked(t *testing.T) {
 }
 
 func sampleSnapshot() store.MetricsSnapshot {
-	wm := fixedNow.Truncate(time.Hour)
+	wm, requests := fixedNow.Truncate(time.Hour), int64(7)
 	return store.MetricsSnapshot{
 		Sources: []store.SourceMetrics{{
 			SourceStatus: store.SourceStatus{Source: "commits", Scope: "df164785-6f11-4e78-bcb1-ab75ba9677f0", ScopeName: "Widgets", Watermark: &wm, LastSuccess: &wm, LastAttempt: &wm, Outcome: "success"},
 			LastRun:      &store.RunTotals{Fetched: 12, Inserted: 3, Unchanged: 9, DurationSeconds: 1.5, Outcome: "success"},
 			Totals:       map[string]int64{"success": 4, "failed": 1, "skipped": 2},
-			Retries:      2, Throttles: 1,
+			Requests:     &requests, Retries: 2, Throttles: 1,
+		}, {
+			// No run of this source has counted its requests.
+			SourceStatus: store.SourceStatus{Source: "tasks", Scope: "proj", ScopeName: "proj", Outcome: "success"},
 		}},
 		Runs: map[string]int64{"success": 4, "partial": 1},
 		Last: &store.LastRun{Mode: "scheduled", Outcome: "success", StartedAt: wm, DurationSeconds: 9},
@@ -209,6 +212,7 @@ func TestMetricsExporter(t *testing.T) {
 		`activity_sync_lag_seconds{source="commits",scope="Widgets"} 1500`,
 		`activity_last_run_fetched{source="commits",scope="Widgets"} 12`,
 		`activity_source_runs_total{source="commits",scope="Widgets",outcome="failed"} 1`,
+		`activity_source_requests_total{source="commits",scope="Widgets"} 7`,
 		`activity_source_retries_total{source="commits",scope="Widgets"} 2`,
 		`activity_source_runs_total{source="commits",scope="Widgets",outcome="skipped"} 2`,
 		`activity_collection_runs_total{outcome="partial"} 1`,
@@ -222,6 +226,9 @@ func TestMetricsExporter(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	if strings.Contains(body, `activity_source_requests_total{source="tasks"`) {
+		t.Error("unknown request counts must be absent, not zero")
 	}
 	allowed := map[string]bool{"source": true, "scope": true, "outcome": true, "route": true, "method": true, "code": true, "le": true}
 	for _, m := range labelPattern.FindAllStringSubmatch(body, -1) {
