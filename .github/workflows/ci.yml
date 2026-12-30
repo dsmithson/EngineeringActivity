@@ -97,8 +97,12 @@ jobs:
             liquibase:4.33.0 update
       - name: Data quality rule tests
         env:
-          TEST_DATABASE_URL: postgres://activity:ci@127.0.0.1:5432/quality?sslmode=disable
-        run: go test -count=1 ./internal/quality/...
+          QUALITY_TEST_DATABASE_URL: postgres://activity:ci@127.0.0.1:5432/quality?sslmode=disable
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./internal/quality/... | tee quality-tests.log
+          # Without the variable the tests skip and still pass; that must not go unnoticed.
+          if grep -q -e '--- SKIP' quality-tests.log; then echo "quality tests were skipped"; exit 1; fi
 
   acceptance:
     name: Compose acceptance + Playwright

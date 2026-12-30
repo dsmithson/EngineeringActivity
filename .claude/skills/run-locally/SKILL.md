@@ -49,6 +49,12 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 npx playwright test        # against a
 - Some `dashboard.spec.js` tests skip in demo mode (they need the database); that is expected.
 - `TEST_DATABASE_URL` (a disposable, Liquibase-initialized database) enables PostgreSQL
   integration tests in `go test`; they truncate tables.
+- `QUALITY_TEST_DATABASE_URL` enables the data quality rule tests (`internal/quality`). It needs a
+  *separate* disposable database migrated with the `dev-seed` context, because the rules are
+  checked against the board fixtures while the tests above truncate the snapshot tables. Without
+  it those tests skip (CI fails if they do). Example against the compose stack's PostgreSQL:
+  `QUALITY_TEST_DATABASE_URL=postgres://activity:<password>@127.0.0.1:<port>/activity?sslmode=disable go test ./internal/quality`.
+  Timing per rule on 10,000 generated items: add `QUALITY_TIMING=1 go test -v -run Scale ./internal/quality`.
 
 ## Checking a change visually
 
