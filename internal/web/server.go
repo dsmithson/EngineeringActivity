@@ -33,6 +33,10 @@ type Reader interface {
 	Metrics(ctx context.Context) (store.MetricsSnapshot, error)
 	WorkAreas(ctx context.Context) ([]store.WorkArea, error)
 	AreaActivity(ctx context.Context, q store.ActivityQuery) (map[time.Time]map[string]store.AreaValue, error)
+	WorkItems(ctx context.Context, o store.WorkItemsOptions) (store.WorkItemsData, error)
+	WorkItemsTag(ctx context.Context, o store.WorkItemsOptions) (string, error)
+	Quality(ctx context.Context, o store.WorkItemsOptions) (store.QualityData, error)
+	QualityTag(ctx context.Context, o store.WorkItemsOptions) (string, error)
 }
 
 type Server struct {
@@ -44,6 +48,11 @@ type Server struct {
 	Now                func() time.Time
 	Branding           Branding
 	Version            string
+	// AzureDevOpsURL is the organization URL (https://dev.azure.com/<org>) used to build card
+	// links. Empty disables links.
+	AzureDevOpsURL string
+	// Rules supplies data-quality rule metadata; nil until the quality engine is wired in.
+	Rules RuleCatalog
 }
 
 // Branding is the display text and outbound link shown in the page header. It is
@@ -108,6 +117,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/identities", s.identities)
 	mux.HandleFunc("GET /api/v1/status", s.status)
 	mux.HandleFunc("GET /api/v1/groups", s.groups)
+	mux.HandleFunc("GET /api/v1/work-items", s.workItems)
+	mux.HandleFunc("GET /api/v1/work-items/quality", s.quality)
 	mux.HandleFunc("GET /api/v1/repositories", s.repositories)
 	mux.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, struct {
@@ -181,6 +192,9 @@ var definitions = map[string]string{
 	"taskCompleted":   "Entries into the completion states from outside them, attributed to the assignee in that revision; reopened tasks can complete again",
 	"aiMarkedCommits": "Commits whose message carries an AI co-author trailer or tool banner. A lower bound: many people strip these markers",
 }
+
+// activitySources are the collector sources whose checkpoints bound the activity charts.
+var activitySources = map[string]bool{"commits": true, "pull_requests": true, "tasks": true}
 
 // maxBuckets bounds query cost per bucket unit.
 var maxBuckets = map[string]int{"hour": 24 * 93, "day": 3 * 370, "week": 6 * 53, "month": 10 * 12}
@@ -358,6 +372,11 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, src := range resp.Sources {
+		// Only the sources behind the activity charts bound the collected range. The work
+		// item snapshot has its own cadence and a first full read that is not history.
+		if !activitySources[src.Source] {
+			continue
+		}
 		if src.CoverageStart != nil && (resp.CollectedFrom == nil || src.CoverageStart.After(*resp.CollectedFrom)) {
 			cs := *src.CoverageStart
 			resp.CollectedFrom = &cs

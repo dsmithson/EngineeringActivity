@@ -300,7 +300,7 @@ test('collection status lists one source per line and flags a failed source', as
   test.skip(data.demo, 'The in-memory demo has no collection sources');
   const status = page.getByRole('status');
   await expect(status.locator('.status-head')).toHaveText(/^Collection healthy/);
-  await expect(status.locator('div', { hasText: /^(Commits|Pull requests|Tasks) \(/ })).toHaveCount(data.sources.length);
+  await expect(status.locator('div', { hasText: /^(Commits|Pull requests|Tasks|Work items) \(/ })).toHaveCount(data.sources.length);
   // Simulate one failed source: the headline and only that line turn into warnings.
   const broken = structuredClone(data);
   broken.sources[0] = { ...broken.sources[0], outcome: 'failed', errorClass: 'network' };
@@ -309,4 +309,26 @@ test('collection status lists one source per line and flags a failed source', as
   await expect(status.locator('.status-head')).toHaveText(/^Collection needs attention/);
   await expect(status.locator('div.error', { hasText: 'last attempt failed (network)' })).toHaveCount(1);
   await expect(status.locator('div.error', { hasText: /synced/ })).toHaveCount(0);
+});
+
+test('a failed work item snapshot does not turn the activity headline into a warning', async ({ page }) => {
+  const data = await openDashboard(page);
+  test.skip(data.demo, 'The in-memory demo has no collection sources');
+  const stale = new Date(Date.now() - 6 * 3600 * 1000).toISOString();
+  const withSnapshot = structuredClone(data);
+  withSnapshot.sources.push({ source: 'work_items', scope: 'FIXTURE', scopeName: 'FIXTURE', watermark: stale, coverageStart: stale,
+    lastSuccess: stale, lastAttempt: new Date().toISOString(), outcome: 'failed', errorClass: 'network' });
+  await page.route(activityRoute, route => route.fulfill({ json: withSnapshot }));
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  const status = page.getByRole('status');
+  await expect(status.locator('.status-head')).toHaveText(/^Collection healthy — commits, pull requests and tasks/);
+  // The snapshot is still listed, by name, and flagged on its own line only.
+  await expect(status.locator('div.error', { hasText: /^Work items \(FIXTURE\): last attempt failed \(network\)/ })).toHaveCount(1);
+  await expect(status.locator('div.error')).toHaveCount(1);
+  // A failed activity source still raises the headline.
+  const broken = structuredClone(withSnapshot);
+  broken.sources[0] = { ...broken.sources[0], outcome: 'failed', errorClass: 'network' };
+  await page.route(activityRoute, route => route.fulfill({ json: broken }));
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(status.locator('.status-head')).toHaveText(/^Collection needs attention/);
 });

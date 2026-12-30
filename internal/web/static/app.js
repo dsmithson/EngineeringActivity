@@ -132,14 +132,14 @@ function showStatus(data){
  const box=$('status');box.replaceChildren();box.className='';
  const line=(text,cls)=>{const el=document.createElement('div');el.textContent=text;if(cls)el.className=cls;box.append(el)};
  if(data.demo){line('Preview only — deterministic sample activity, not Azure DevOps data.'+($('range').value!=='7d'?' Longer ranges need the database.':''));return}
- const names={commits:'Commits',pull_requests:'Pull requests',tasks:'Tasks'},sources=data.sources||[],clock=at=>date(at,{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+ const names={commits:'Commits',pull_requests:'Pull requests',tasks:'Tasks'},labels={...names,work_items:'Work items'},sources=data.sources||[],clock=at=>date(at,{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
  const missing=Object.keys(names).filter(n=>!sources.some(s=>s.source===n));
  const bad=s=>s.outcome==='failed'||!s.lastSuccess||Date.now()-new Date(s.lastSuccess)>2*60*60*1000;
- const issue=missing.length>0||sources.some(bad);
+ const issue=missing.length>0||sources.some(x=>names[x.source]&&bad(x));
  if(data.dataset==='fixture')line('Development fixture data from PostgreSQL — deterministic sample activity, not Azure DevOps data.');
- line(issue?'Collection needs attention — data may be incomplete or stale.':'Collection healthy — all sources synced within the last 2 hours.',issue?'status-head error':'status-head');
+ line(issue?'Collection needs attention — data may be incomplete or stale.':'Collection healthy — commits, pull requests and tasks synced within the last 2 hours.',issue?'status-head error':'status-head');
  for(const s of sources){
-  const what=`${names[s.source]||s.source} (${s.scopeName||s.scope})`;
+  const what=`${labels[s.source]||s.source} (${s.scopeName||s.scope})`;
   const state=s.outcome==='failed'?`last attempt failed (${s.errorClass||'error'})${s.lastSuccess?` · last success ${clock(s.lastSuccess)}`:''}`:s.lastSuccess?`synced ${clock(s.lastSuccess)}`:'awaiting first sync';
   line(`${what}: ${state}`,bad(s)?'error':'');
  }
