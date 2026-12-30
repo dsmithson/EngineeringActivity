@@ -41,7 +41,8 @@ func testStore(t *testing.T) *store.Store {
 		identity_aliases, repositories CASCADE;
 		DELETE FROM work_area_rules WHERE priority = 5;
 		DELETE FROM identities WHERE identity_id NOT IN ('unassigned', 'unknown');
-		DELETE FROM app_metadata WHERE key IN ('dataset', 'work_item_vocab_refreshed_at', 'work_item_snapshot_pending');
+		DELETE FROM app_metadata WHERE key IN ('dataset', 'work_item_vocab_refreshed_at', 'work_item_snapshot_pending',
+			'work_item_snapshot_people', 'work_item_tag_parser_version');
 		UPDATE app_metadata SET value = '0' WHERE key = 'work_item_snapshot_version'`)
 	if err != nil {
 		t.Fatal(err)
@@ -66,8 +67,11 @@ func (f *fakeADO) Repository(context.Context, string) (facts.Repository, error) 
 	}
 	return f.repo, nil
 }
-func (f *fakeADO) WorkItemTypeStates(context.Context, string) ([]facts.WorkItemState, error) {
+func (f *fakeADO) WorkItemTypeStates(_ context.Context, workItemType string) ([]facts.WorkItemState, error) {
 	out := []facts.WorkItemState{}
+	if workItemType == f.typeWithoutStates {
+		return nil, f.failTasks
+	}
 	for _, s := range f.states {
 		out = append(out, facts.WorkItemState{Name: s, Category: "InProgress", Color: "007acc"})
 	}

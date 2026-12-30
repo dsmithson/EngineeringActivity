@@ -158,6 +158,9 @@ func (c *Collector) collectWorkItems(ctx context.Context, req Request, w Window,
 				return err
 			}
 		}
+		if err := c.Store.ReparseTags(ctx, org, project); err != nil {
+			return err
+		}
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(max(1, c.Config.Concurrency))
 		for _, batch := range held {

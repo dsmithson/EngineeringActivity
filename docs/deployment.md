@@ -186,6 +186,23 @@ The work item snapshot is collected only by runs that name it: `--sources work_i
 at a time; another records the outcome `skipped` and does not fail. `activity_collection_runs_total` and `activity_collection_last_run_*`
 leave out snapshot-only runs, which appear under `source="work_items"` in the per-source metrics.
 
+A snapshot run normally reads only what changed. Once a day it reads every item, which also finds
+deleted and moved ones; `--mode reconcile --sources work_items` does this on demand. It also reads
+every item when iterations were added, renamed, moved or removed.
+
+- **Adding a type to `BOARD_WORK_ITEM_TYPES`:** run `--mode reconcile --sources work_items` once.
+  Until then, only items of the new type that change appear.
+- **Renamed or moved area paths:** Azure DevOps does not report the affected items as changed, so
+  they can show the old path for up to 24 hours (`RECONCILE_EVERY`). Reconcile to update them now.
+- **Error class `mass_deletion`:** a full read found that more than `BOARD_MAX_GONE_PERCENT` (20)
+  percent of the items, and at least 20 of them, are no longer returned, or that the project lists
+  none at all. Nothing was written. Usually the credential lost access to part of the project, so
+  check that first. If the items really are gone, for example after removing a type from
+  `BOARD_WORK_ITEM_TYPES`, run once with
+  `--mode reconcile --sources work_items --confirm-mass-deletion`.
+
+The number of items marked gone is logged as `gone`, and is also included in `updated`.
+
 The collector refreshes statistics on the snapshot tables, which needs their owner (the role that
 runs the migrations) or the `MAINTAIN` privilege. The chart uses `database.user` for both. If you
 run the collector as another role, grant it `MAINTAIN` on `work_item_snapshot` and

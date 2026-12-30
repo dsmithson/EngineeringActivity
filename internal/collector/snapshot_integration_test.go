@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -25,13 +26,14 @@ var boardTypes = []string{"Epic", "Feature", "User Story", "Bug", "Task"}
 // fakeBoard answers the snapshot source's reads. items is everything Azure DevOps would
 // return by id, in any project; changed and links are what the two changed-since feeds report.
 type fakeBoard struct {
-	mu         sync.Mutex
-	items      map[int]facts.Revision
-	changed    []int
-	links      []int
-	iterations []facts.Iteration
-	failBatch  func(ids []int) error
-	onBatch    func()
+	mu                sync.Mutex
+	items             map[int]facts.Revision
+	changed           []int
+	links             []int
+	iterations        []facts.Iteration
+	typeWithoutStates string
+	failBatch         func(ids []int) error
+	onBatch           func()
 
 	batches       []int // size of each batch read
 	changedSince  []time.Time
@@ -427,6 +429,144 @@ func TestSnapshotSmallProjectCleanUp(t *testing.T) {
 	b.want("live", b.text(`SELECT count(*)::text FROM work_item_snapshot WHERE gone_at IS NULL`), "1")
 }
 
+// Every stored column must be part of the change detection: re-parenting proves that revision
+// and changed date cannot stand in for the others.
+func TestSnapshotDetectsEveryColumn(t *testing.T) {
+	b := newBoardTest(t)
+	b.fake.changed = []int{1}
+	base := map[string]any{"System.IterationPath": `proj\Sprint 1`, "System.AreaPath": `proj\Pumps`}
+	for _, tc := range []struct {
+		column, field string
+		value         any
+		want          string
+	}{
+		{"work_item_type", "System.WorkItemType", "Task", "Task"},
+		{"title", "System.Title", "Another title", "Another title"},
+		{"state", "System.State", "Closed", "Closed"},
+		{"assignee_identity_id", "System.AssignedTo", person(1, "Ann"), "00000001-0000-0000-0000-000000000000"},
+		{"parent_id", "System.Parent", float64(10), "10"},
+		{"iteration_path", "System.IterationPath", `proj\Sprint 2`, `proj\Sprint 2`},
+		{"iteration_path", "System.IterationPath", nil, "NULL"},
+		{"area_path", "System.AreaPath", `proj\Lights`, `proj\Lights`},
+		{"priority", "Microsoft.VSTS.Common.Priority", float64(3), "3"},
+		{"tags_raw", "System.Tags", "hotfix", "hotfix"},
+		{"created_at", "System.CreatedDate", "2025-12-31T00:00:00Z", "2025-12-31 00:00:00+00"},
+		{"changed_at", "System.ChangedDate", "2026-01-05T00:00:00Z", "2026-01-05 00:00:00+00"},
+		{"revision", "", nil, "2"},
+	} {
+		b.fake.items[1] = boardItem(1, "Bug", base)
+		b.run(snapshotOnly)
+		version := b.version()
+		if tc.field == "" {
+			b.fake.items[1] = boardItem(2, "Bug", base)
+		} else {
+			changed := maps.Clone(base)
+			changed[tc.field] = tc.value
+			b.fake.items[1] = boardItem(1, "Bug", changed)
+		}
+		b.run(snapshotOnly)
+		b.want(tc.column, b.text(`SELECT `+tc.column+`::text FROM work_item_snapshot`), tc.want)
+		if b.version() != version+1 {
+			t.Fatalf("%s: version %d, want %d", tc.column, b.version(), version+1)
+		}
+	}
+}
+
+// Renaming a person changes what the API serves, whichever job notices it first.
+func TestSnapshotAssigneeRename(t *testing.T) {
+	b := newBoardTest(t)
+	b.fake.items[1] = boardItem(1, "Bug", map[string]any{"System.AssignedTo": person(1, "Ann")})
+	b.fake.changed = []int{1}
+	b.run(snapshotOnly)
+	b.fake.items[1] = boardItem(1, "Bug", map[string]any{"System.AssignedTo": person(1, "Anna")})
+	b.run(snapshotOnly)
+	b.want("run", b.lastRun(), "success 1/0/0/1")
+	if b.version() != 2 {
+		t.Fatalf("version %d after a rename seen by the snapshot", b.version())
+	}
+	b.fake.items[1] = boardItem(1, "Bug", map[string]any{"System.AssignedTo": person(1, "Annika")})
+	b.fake.revisions = map[int][]facts.Revision{42: {rev(1, "New", person(1, "Annika"), b.now.Add(-9*time.Hour))}}
+	b.run(Request{Mode: ModeScheduled, Sources: map[string]bool{SourceTasks: true}})
+	b.run(snapshotOnly)
+	if b.version() != 3 {
+		t.Fatalf("version %d after a rename seen by the activity job", b.version())
+	}
+	b.run(snapshotOnly)
+	if b.version() != 3 {
+		t.Fatal("an unchanged name raised the version")
+	}
+}
+
+func TestSnapshotReparsesTags(t *testing.T) {
+	b := newBoardTest(t)
+	b.fake.items[1] = boardItem(1, "Bug", map[string]any{"System.Tags": "team:pumps"})
+	b.run(snapshotOnly)
+	// As if an older parser had treated every tag as plain.
+	if _, err := b.db.Pool.Exec(context.Background(), `UPDATE work_item_tags SET tag_key = NULL, tag_value = NULL;
+		UPDATE app_metadata SET value = '0' WHERE key = 'work_item_tag_parser_version'`); err != nil {
+		t.Fatal(err)
+	}
+	version, keyed := b.version(), `SELECT count(tag_key)::text FROM work_item_tags`
+	b.run(snapshotOnly)
+	b.want("keyed tags before a full read", b.text(keyed), "0")
+	reconcile := Request{Mode: ModeReconcile, Sources: snapshotOnly.Sources}
+	b.run(reconcile)
+	b.want("keyed tags after a full read", b.text(keyed), "1")
+	b.run(reconcile)
+	if b.version() != version+1 {
+		t.Fatalf("version %d, want %d: only one full read parses again", b.version(), version+1)
+	}
+}
+
+func TestSnapshotTypeConfiguration(t *testing.T) {
+	b := newBoardTest(t)
+	b.fake.items[1] = boardItem(1, "Bug", nil)
+	b.fake.typeWithoutStates = "User Story"
+	b.run(snapshotOnly)
+	b.want("types", b.text(`SELECT string_agg(DISTINCT work_item_type, ',') FROM work_item_type_states`), "Bug,Epic,Feature,Task")
+	if !strings.Contains(b.logs.String(), "work item type does not exist in this project") {
+		t.Fatal("no warning about the missing type")
+	}
+	b.c.Config.BoardWorkItemTypes = []string{"Epic", "bug"}
+	err := b.c.Run(context.Background(), Request{Mode: ModeReconcile, Sources: snapshotOnly.Sources})
+	if err == nil || !strings.Contains(b.logs.String(), `use \"Bug\"`) {
+		t.Fatalf("misspelled type: %v %s", err, b.logs.String())
+	}
+	b.want("class", b.text(`SELECT last_error_class FROM sync_checkpoints`), "config")
+}
+
+// A role that may write the tables but does not own them cannot ANALYZE them.
+func TestSnapshotWarnsWithoutStatistics(t *testing.T) {
+	b := newBoardTest(t)
+	ctx := context.Background()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := b.db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE ROLE snapshot_test_writer; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO snapshot_test_writer`)
+	defer exec(`DROP OWNED BY snapshot_test_writer; DROP ROLE snapshot_test_writer`)
+	writer, err := store.Open(ctx, os.Getenv("TEST_DATABASE_URL")+"&role=snapshot_test_writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	b.fake.items[1] = boardItem(1, "Bug", nil)
+	const warning = "snapshot tables have no statistics"
+	b.c.Store = writer
+	b.run(snapshotOnly)
+	if !strings.Contains(b.logs.String(), warning) {
+		t.Fatalf("no warning: %s", b.logs.String())
+	}
+	b.logs.Reset()
+	b.c.Store = b.db
+	b.run(Request{Mode: ModeReconcile, Sources: snapshotOnly.Sources})
+	if strings.Contains(b.logs.String(), warning) {
+		t.Fatal("warned although the owner analyzed the tables")
+	}
+}
+
 func TestSnapshotUnusableItemKeepsItsRow(t *testing.T) {
 	b := newBoardTest(t)
 	b.fake.items[1] = boardItem(1, "Bug", nil)
@@ -495,6 +635,10 @@ func TestSnapshotQualityHook(t *testing.T) {
 		if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM wi_current WHERE organization = $1 AND project = $2),
 			(SELECT count(*) FROM pg_class WHERE relname IN ('work_item_snapshot', 'work_item_tags') AND reltuples >= 0)`, organization, project).Scan(&items, &analyzed); err != nil {
 			return false, err
+		}
+		var timeout string
+		if err := tx.QueryRow(ctx, `SHOW statement_timeout`).Scan(&timeout); err != nil || timeout != "30s" {
+			t.Errorf("rules run with statement_timeout %q %v", timeout, err)
 		}
 		if items != 1 || analyzed != 2 {
 			t.Errorf("rules see %d items and %d analyzed tables", items, analyzed)
@@ -635,6 +779,22 @@ func TestSnapshotAndActivityJobsOverlap(t *testing.T) {
 	for _, s := range snap.Sources {
 		if s.Source == SourceWorkItems && (s.Totals["skipped"] != 2 || s.LastRun == nil || s.LastRun.Outcome != "success") {
 			t.Fatalf("work_items metrics %+v", s)
+		}
+	}
+
+	// A skipped run is counted, but its zeros must not replace the last real run's numbers.
+	release, err := b.db.LockSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.run(snapshotOnly)
+	release()
+	if snap, err = b.db.Metrics(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range snap.Sources {
+		if s.Source == SourceWorkItems && (s.Totals["skipped"] != 3 || s.LastRun == nil || s.LastRun.Outcome != "success") {
+			t.Fatalf("after a skip: work_items metrics %+v", s)
 		}
 	}
 

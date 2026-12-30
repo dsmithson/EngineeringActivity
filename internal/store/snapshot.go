@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/dsmithson/EngineeringActivity/internal/facts"
@@ -20,6 +21,10 @@ const (
 	// metaSnapshotPending exists while committed snapshot changes are not yet covered by a
 	// version bump. It outlives a failed run, whose retry finds those rows unchanged.
 	metaSnapshotPending = "work_item_snapshot_pending"
+	// metaSnapshotPeople is a digest of the people shown on items; see peopleChanged.
+	metaSnapshotPeople = "work_item_snapshot_people"
+	// metaTagParser is the facts.TagParserVersion that stored tags were parsed with.
+	metaTagParser = "work_item_tag_parser_version"
 )
 
 // Reasons an item is no longer live, as stored in gone_reason.
@@ -27,6 +32,10 @@ const (
 	goneDeleted   = "deleted"
 	goneNotListed = "not_listed"
 )
+
+// qualityTimeout limits each statement of the quality rules. Without table statistics a rule
+// that normally takes milliseconds can run for minutes.
+const qualityTimeout = "30s"
 
 // goneRetention is how long items that are gone keep their row.
 const goneRetention = 180 * 24 * time.Hour
@@ -157,6 +166,42 @@ func replaceTags(ctx context.Context, tx pgx.Tx, organization, project string, i
 	return err
 }
 
+// ReparseTags parses all stored tags again if they were parsed with other rules than now.
+func (s *Store) ReparseTags(ctx context.Context, organization, project string) error {
+	return inTx(ctx, s, func(tx pgx.Tx) error {
+		var current bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_metadata WHERE key = $1 AND value = $2::text)`,
+			metaTagParser, strconv.Itoa(facts.TagParserVersion)).Scan(&current); err != nil || current {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT work_item_id, tags_raw FROM work_item_snapshot WHERE organization = $1 AND project = $2`, organization, project)
+		if err != nil {
+			return err
+		}
+		items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (item facts.SnapshotItem, err error) {
+			return item, row.Scan(&item.ID, &item.TagsRaw)
+		})
+		if err != nil {
+			return err
+		}
+		if len(items) > 0 {
+			if err := replaceTags(ctx, tx, organization, project, items, nil); err != nil {
+				return err
+			}
+			if err := markPending(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return setMetadata(ctx, tx, metaTagParser, strconv.Itoa(facts.TagParserVersion))
+	})
+}
+
+func setMetadata(ctx context.Context, tx pgx.Tx, key, value string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO app_metadata (key, value) VALUES ($1, $2)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, key, value)
+	return err
+}
+
 func markPending(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `INSERT INTO app_metadata (key, value) VALUES ($1, 'true') ON CONFLICT (key) DO NOTHING`, metaSnapshotPending)
 	return err
@@ -263,10 +308,29 @@ func (s *Store) ReplaceVocabulary(ctx context.Context, organization, project str
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO app_metadata (key, value) VALUES ($1, $2)
-			ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, metaVocabRefreshed, now.UTC().Format(time.RFC3339))
-		return err
+		return setMetadata(ctx, tx, metaVocabRefreshed, now.UTC().Format(time.RFC3339))
 	})
+}
+
+// peopleChanged reports whether the name or service flag shown for any assignee differs from
+// the last finished run, and remembers the current ones. It compares the result rather than
+// watching writes, because the activity job and identity merges change them too.
+func peopleChanged(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var digest string
+	var same bool
+	if err := tx.QueryRow(ctx, `WITH people AS (
+			SELECT a.assignee_identity_id, i.identity_id, i.display_name, i.is_service
+			FROM (SELECT DISTINCT assignee_identity_id FROM work_item_snapshot) a
+			LEFT JOIN identity_merges m ON m.identity_id = a.assignee_identity_id
+			JOIN identities i ON i.identity_id = coalesce(m.canonical_identity_id, a.assignee_identity_id)
+		), digest AS (
+			SELECT md5(coalesce(string_agg(people::text, ',' ORDER BY assignee_identity_id), '')) AS value FROM people
+		)
+		SELECT value, value IS NOT DISTINCT FROM (SELECT value FROM app_metadata WHERE key = $1) FROM digest`,
+		metaSnapshotPeople).Scan(&digest, &same); err != nil || same {
+		return false, err
+	}
+	return true, setMetadata(ctx, tx, metaSnapshotPeople, digest)
 }
 
 // QualityFunc evaluates the data-quality rules for one project and stores the findings,
@@ -276,11 +340,12 @@ type QualityFunc func(ctx context.Context, tx pgx.Tx, organization, project stri
 
 // FinishSnapshot completes a run after all of its items have committed. It refreshes table
 // statistics, then in one transaction runs the quality rules and raises the snapshot
-// version if the items, the vocabulary or the findings changed.
+// version if the items, the people on them, the vocabulary or the findings changed.
 //
 // This is the only place quality rules run. They run on every successful run, changed items
-// or not, because some depend on today's date. If quality is nil no rules run. If it fails,
-// nothing here commits and the next run tries again.
+// or not, because some depend on today's date. If quality is nil no rules run. If it fails, or
+// one of its statements exceeds qualityTimeout, nothing here commits and the next run tries
+// again.
 //
 // analyzed is false when the database role may not ANALYZE the tables (it must own them or
 // have MAINTAIN) and they have no statistics; rules that join tags are then very slow.
@@ -300,11 +365,21 @@ func (s *Store) FinishSnapshot(ctx context.Context, organization, project string
 		return false, err
 	}
 	return analyzed, inTx(ctx, s, func(tx pgx.Tx) error {
-		changed := pending
+		changed, err := peopleChanged(ctx, tx)
+		if err != nil {
+			return err
+		}
+		changed = changed || pending
 		if quality != nil {
+			if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '`+qualityTimeout+`'`); err != nil {
+				return err
+			}
 			found, err := quality(ctx, tx, organization, project)
 			if err != nil {
 				return fmt.Errorf("data-quality rules: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout TO DEFAULT`); err != nil {
+				return err
 			}
 			changed = changed || found
 		}
@@ -314,7 +389,7 @@ func (s *Store) FinishSnapshot(ctx context.Context, organization, project string
 		if _, err := tx.Exec(ctx, `DELETE FROM app_metadata WHERE key = $1`, metaSnapshotPending); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO app_metadata AS m (key, value) VALUES ($1, '1')
+		_, err = tx.Exec(ctx, `INSERT INTO app_metadata AS m (key, value) VALUES ($1, '1')
 			ON CONFLICT (key) DO UPDATE SET value = (m.value::bigint + 1)::text, updated_at = CURRENT_TIMESTAMP`, metaSnapshotVersion)
 		return err
 	})

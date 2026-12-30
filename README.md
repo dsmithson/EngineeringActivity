@@ -152,6 +152,7 @@ Details, including Argo CD notes and backups: [deployment](docs/deployment.md).
 | `COMPLETION_STATES` | collector | Default `ready for qa test build,ready to test,closed`; validated against the live workflow |
 | `WORK_ITEM_TYPES` | collector | Default `Task` |
 | `BOARD_WORK_ITEM_TYPES` | collector | Types in the work item snapshot, spelled as in Azure DevOps. Default `Epic,Feature,User Story,Bug,Task`; doesn't affect the task charts |
+| `BOARD_MAX_GONE_PERCENT` | collector | `20`; a full snapshot read that would mark a larger share of items gone fails and writes nothing |
 | `GIT_MIRROR_DIR` | collector | `data/mirrors` (`/data/mirrors` in the image) |
 | `SYNC_OVERLAP`, `SYNC_BOOTSTRAP`, `RECONCILE_EVERY`, `RECONCILE_WINDOW` | collector | `2h`, `168h`, `24h`, `168h` |
 | `COLLECTOR_CONCURRENCY` | collector | `4` |

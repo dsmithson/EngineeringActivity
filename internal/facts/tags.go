@@ -15,6 +15,10 @@ type Tag struct {
 
 var tagKey = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
+// TagParserVersion identifies the rules of ParseTags. Raise it when they change, and the next
+// full read parses every stored tag again.
+const TagParserVersion = 1
+
 // ParseTags splits a System.Tags value ("a; b; key:value"). Azure DevOps treats tag names as
 // case-insensitive, so repeats that differ only in case are dropped and the first spelling
 // is kept. Values are never normalized beyond trimming: near-duplicates such as "release:3.2"
