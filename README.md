@@ -166,7 +166,7 @@ Collector flags: `--mode scheduled|reconcile|backfill|window`, `--months N` / `-
 ## Development
 
 ```bash
-go vet ./... && go test ./...                     # TEST_DATABASE_URL enables PostgreSQL integration tests
+go vet ./... && go test ./...                     # TEST_DATABASE_URL: PostgreSQL integration tests; QUALITY_TEST_DATABASE_URL: data quality rule tests (a dev-seed database of their own)
 ./scripts/test-compose.ps1 -BrowserTests          # isolated Compose + Liquibase + Playwright acceptance
 ./scripts/test-frontend-container.ps1 -BrowserTests
 ```

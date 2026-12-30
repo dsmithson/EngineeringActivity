@@ -49,6 +49,32 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 npx playwright test        # against a
 - Some `dashboard.spec.js` tests skip in demo mode (they need the database); that is expected.
 - `TEST_DATABASE_URL` (a disposable, Liquibase-initialized database) enables PostgreSQL
   integration tests in `go test`; they truncate tables.
+- `QUALITY_TEST_DATABASE_URL` enables the data quality rule tests (`internal/quality`). It needs a
+  *separate* disposable database migrated with the `dev-seed` context, because the rules are
+  checked against the board fixtures while the tests above truncate the snapshot tables. Without
+  it those tests skip (CI fails if they do). The compose stack publishes no database port, so
+  start a throwaway container of your own (pick another name and port if these are taken; the
+  `cygpath` call is for Git Bash on Windows, on Linux or macOS pass the plain path):
+
+  ```bash
+  docker network create quality-test-net
+  docker run -d --name quality-test-pg --network quality-test-net -p 127.0.0.1:55480:5432 \
+    -e POSTGRES_DB=activity -e POSTGRES_USER=activity -e POSTGRES_PASSWORD=qualitytest postgres:17.9-bookworm
+  sleep 8   # or poll: docker exec quality-test-pg pg_isready -U activity
+  MSYS_NO_PATHCONV=1 docker run --rm --network quality-test-net -v "$(cygpath -w "$PWD/db/changelog"):/liquibase/changelog:ro" \
+    -e LIQUIBASE_COMMAND_URL=jdbc:postgresql://quality-test-pg:5432/activity \
+    -e LIQUIBASE_COMMAND_USERNAME=activity -e LIQUIBASE_COMMAND_PASSWORD=qualitytest \
+    -e LIQUIBASE_COMMAND_CHANGELOG_FILE=db.changelog-master.xml -e LIQUIBASE_SEARCH_PATH=/liquibase/changelog \
+    -e LIQUIBASE_COMMAND_CONTEXT_FILTER=dev-seed -e LIQUIBASE_ANALYTICS_ENABLED=false liquibase:4.33.0 update
+  export QUALITY_TEST_DATABASE_URL='postgres://activity:qualitytest@127.0.0.1:55480/activity?sslmode=disable'
+  go test -count=1 ./internal/quality
+  QUALITY_TIMING=1 go test -count=1 -v -run Scale ./internal/quality   # time per rule on 10,000 items
+  docker rm -f quality-test-pg && docker network rm quality-test-net     # clean up what you created
+  ```
+
+  The tests roll back what they write, so the database can be reused; if the fixtures were edited
+  by hand, rerun `SELECT board_seed_refresh();` in it. Each test sets a statement timeout so a
+  runaway query cannot linger in the database.
 
 ## Checking a change visually
 
