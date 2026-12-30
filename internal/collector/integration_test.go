@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -450,6 +451,37 @@ func TestCollectorEndToEnd(t *testing.T) {
 	}
 	if err := c.Run(ctx, Request{Mode: ModeScheduled}); err == nil || Classify(err) != "config" {
 		t.Fatalf("fixture snapshot accepted: %v", err)
+	}
+}
+
+type unreachableMirror struct{ Mirror }
+
+func (unreachableMirror) Fetch(context.Context) error { return errors.New("unreachable") }
+
+// A project's checkpoints must survive collecting a repository that has the project's name.
+func TestRepositoryNamedLikeTheProject(t *testing.T) {
+	db := testStore(t)
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO sync_checkpoints (source, scope) VALUES
+		('tasks', 'proj'), ('work_items', 'proj'), ('commits', 'proj'), ('pull_requests', 'proj')`); err != nil {
+		t.Fatal(err)
+	}
+	c := &Collector{
+		Config:  Config{Organization: "org", Project: "proj", Repositories: []string{"proj"}},
+		ADO:     &fakeADO{repo: facts.Repository{ID: "df164785-6f11-4e78-bcb1-ab75ba9677f0", Organization: "org", Project: "proj", Name: "proj"}},
+		Store:   db,
+		Log:     slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Mirrors: func(facts.Repository) Mirror { return unreachableMirror{} },
+	}
+	if err := c.Run(ctx, Request{Mode: ModeScheduled, Sources: map[string]bool{SourceCommits: true}}); err == nil {
+		t.Fatal("expected the unreachable mirror to fail")
+	}
+	var left string
+	if err := db.Pool.QueryRow(ctx, `SELECT string_agg(source, ',' ORDER BY source) FROM sync_checkpoints WHERE scope = 'proj'`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != "tasks,work_items" {
+		t.Fatalf("checkpoints left under the shared name: %s", left)
 	}
 }
 

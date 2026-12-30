@@ -380,7 +380,7 @@ func (c *Collector) collectRepository(ctx context.Context, log *slog.Logger, run
 		} else {
 			scope = name
 		}
-	} else if ferr := c.Store.ForgetScope(ctx, name); ferr != nil {
+	} else if ferr := c.Store.ForgetRepositoryName(ctx, name); ferr != nil {
 		// A stale name-keyed checkpoint only affects the status display; keep collecting.
 		log.Warn("clearing name-keyed checkpoint failed", "repository", name, "error_class", Classify(ferr))
 	}

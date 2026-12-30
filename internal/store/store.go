@@ -119,10 +119,10 @@ func (s *Store) RepositoryID(ctx context.Context, organization, project, name st
 	return id, err
 }
 
-// ForgetScope removes checkpoints recorded under a scope that is no longer used, such as a
-// repository name recorded before its ID was known.
-func (s *Store) ForgetScope(ctx context.Context, scope string) error {
-	_, err := s.Pool.Exec(ctx, `DELETE FROM sync_checkpoints WHERE scope = $1`, scope)
+// ForgetRepositoryName removes repository checkpoints recorded under a name before its ID was
+// known. Other sources are scoped to the project, which may have the same name.
+func (s *Store) ForgetRepositoryName(ctx context.Context, name string) error {
+	_, err := s.Pool.Exec(ctx, `DELETE FROM sync_checkpoints WHERE scope = $1 AND source IN ('commits', 'pull_requests')`, name)
 	return err
 }
 
