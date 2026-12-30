@@ -17,7 +17,10 @@ import (
 // These tests need a disposable PostgreSQL database initialized by the real Liquibase changelog
 // WITH the dev-seed context (the board fixtures in organization "fixture", project "FIXTURE"):
 //
-//	TEST_DATABASE_URL=postgres://activity:test@127.0.0.1:55432/activity?sslmode=disable
+//	QUALITY_TEST_DATABASE_URL=postgres://activity:test@127.0.0.1:55432/activity?sslmode=disable
+//
+// This is not TEST_DATABASE_URL: the collector tests truncate the snapshot tables, so they must not
+// share a database with these fixtures. CI sets this variable and fails the job if the tests skip.
 //
 // Every test works inside a transaction that it rolls back, so the database is left as it was.
 // A database without the fixtures fails the tests on purpose: a skipped rule test proves nothing.
@@ -28,9 +31,9 @@ const (
 
 func testTx(t *testing.T) (context.Context, pgx.Tx) {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
+	url := os.Getenv("QUALITY_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
+		t.Skip("QUALITY_TEST_DATABASE_URL not set: the data quality rule tests did NOT run (they need a dev-seed database)")
 	}
 	ctx := context.Background()
 	s, err := store.Open(ctx, url)
