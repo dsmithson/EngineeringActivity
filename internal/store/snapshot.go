@@ -338,52 +338,51 @@ func peopleChanged(ctx context.Context, tx pgx.Tx) (bool, error) {
 // that cached responses expire; a finding merely seen again is not a change.
 type QualityFunc func(ctx context.Context, tx pgx.Tx, organization, project string) (changed bool, err error)
 
+// SnapshotFinish is the outcome of FinishSnapshot.
+type SnapshotFinish struct {
+	// Analyzed is false when the database role may not ANALYZE the tables (it must own them or
+	// have MAINTAIN) and they have no statistics; rules that join tags are then very slow.
+	Analyzed bool
+	// QualityErr is set when the quality rules failed. Everything else was still saved, and the
+	// findings are as the last successful evaluation left them.
+	QualityErr error
+}
+
 // FinishSnapshot completes a run after all of its items have committed. It refreshes table
 // statistics, then in one transaction runs the quality rules and raises the snapshot
 // version if the items, the people on them, the vocabulary or the findings changed.
 //
 // This is the only place quality rules run. They run on every successful run, changed items
-// or not, because some depend on today's date. If quality is nil no rules run. If it fails, or
-// one of its statements exceeds qualityTimeout, nothing here commits and the next run tries
-// again.
-//
-// analyzed is false when the database role may not ANALYZE the tables (it must own them or
-// have MAINTAIN) and they have no statistics; rules that join tags are then very slow.
-func (s *Store) FinishSnapshot(ctx context.Context, organization, project string, full bool, quality QualityFunc) (analyzed bool, err error) {
+// or not, because some depend on today's date. They run in a savepoint: a rule that fails,
+// or a statement that exceeds qualityTimeout, undoes only the findings.
+func (s *Store) FinishSnapshot(ctx context.Context, organization, project string, full bool, quality QualityFunc) (SnapshotFinish, error) {
+	var out SnapshotFinish
 	var pending bool
 	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_metadata WHERE key = $1)`, metaSnapshotPending).Scan(&pending); err != nil {
-		return false, err
+		return out, err
 	}
 	if pending || full {
 		// Without the privilege this only raises a warning, hence the check below.
 		if _, err := s.Pool.Exec(ctx, `ANALYZE work_item_snapshot, work_item_tags`); err != nil {
-			return false, err
+			return out, err
 		}
 	}
 	if err := s.Pool.QueryRow(ctx, `SELECT bool_and(reltuples >= 0) FROM pg_class
-		WHERE oid IN ('work_item_snapshot'::regclass, 'work_item_tags'::regclass)`).Scan(&analyzed); err != nil {
-		return false, err
+		WHERE oid IN ('work_item_snapshot'::regclass, 'work_item_tags'::regclass)`).Scan(&out.Analyzed); err != nil {
+		return out, err
 	}
-	return analyzed, inTx(ctx, s, func(tx pgx.Tx) error {
+	return out, inTx(ctx, s, func(tx pgx.Tx) error {
 		changed, err := peopleChanged(ctx, tx)
 		if err != nil {
 			return err
 		}
 		changed = changed || pending
-		if quality != nil {
-			if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '`+qualityTimeout+`'`); err != nil {
-				return err
-			}
-			found, err := quality(ctx, tx, organization, project)
-			if err != nil {
-				return fmt.Errorf("data-quality rules: %w", err)
-			}
-			if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout TO DEFAULT`); err != nil {
-				return err
-			}
-			changed = changed || found
+		found, qualityErr, err := runQuality(ctx, tx, organization, project, quality)
+		if err != nil {
+			return err
 		}
-		if !changed {
+		out.QualityErr = qualityErr
+		if !changed && !found {
 			return nil
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM app_metadata WHERE key = $1`, metaSnapshotPending); err != nil {
@@ -393,4 +392,26 @@ func (s *Store) FinishSnapshot(ctx context.Context, organization, project string
 			ON CONFLICT (key) DO UPDATE SET value = (m.value::bigint + 1)::text, updated_at = CURRENT_TIMESTAMP`, metaSnapshotVersion)
 		return err
 	})
+}
+
+// runQuality evaluates the rules in a savepoint. qualityErr is a failure of the rules, after
+// which tx is still usable; err means that tx is not.
+func runQuality(ctx context.Context, tx pgx.Tx, organization, project string, quality QualityFunc) (changed bool, qualityErr, err error) {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return false, nil, err
+	}
+	if _, err := savepoint.Exec(ctx, `SET LOCAL statement_timeout = '`+qualityTimeout+`'`); err != nil {
+		return false, nil, err
+	}
+	changed, qualityErr = quality(ctx, savepoint, organization, project)
+	if qualityErr != nil {
+		// Also restores the timeout. Fails if the connection or ctx is gone.
+		return false, qualityErr, savepoint.Rollback(ctx)
+	}
+	// Releasing a savepoint keeps its settings, so end the timeout explicitly.
+	if _, err := savepoint.Exec(ctx, `SET LOCAL statement_timeout TO DEFAULT`); err != nil {
+		return false, nil, err
+	}
+	return changed, nil, savepoint.Commit(ctx)
 }

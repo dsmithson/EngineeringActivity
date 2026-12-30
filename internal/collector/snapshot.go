@@ -12,7 +12,10 @@ import (
 
 	"github.com/dsmithson/EngineeringActivity/internal/ado"
 	"github.com/dsmithson/EngineeringActivity/internal/facts"
+	"github.com/dsmithson/EngineeringActivity/internal/quality"
 	"github.com/dsmithson/EngineeringActivity/internal/store"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -179,11 +182,55 @@ func (c *Collector) collectWorkItems(ctx context.Context, req Request, w Window,
 			return err
 		}
 	}
-	analyzed, err := c.Store.FinishSnapshot(ctx, org, project, full, c.Quality)
-	if err == nil && !analyzed {
-		c.Log.Warn("snapshot tables have no statistics: the database role must own them or have MAINTAIN", "source", SourceWorkItems)
+	return c.finishSnapshot(ctx, full, r)
+}
+
+// classQuality marks a run that saved the snapshot but could not evaluate the quality rules.
+const classQuality = "quality_rules"
+
+func (c *Collector) finishSnapshot(ctx context.Context, full bool, r *store.RunSource) error {
+	evaluate := c.Quality
+	if evaluate == nil {
+		evaluate = quality.Run
 	}
-	return err
+	var res quality.Result
+	done, err := c.Store.FinishSnapshot(ctx, c.Config.Organization, c.Config.Project, full, func(ctx context.Context, tx pgx.Tx, organization, project string) (bool, error) {
+		var err error
+		res, err = evaluate(ctx, tx, organization, project)
+		return res.Changed, err
+	})
+	if err != nil {
+		return err
+	}
+	log := c.Log.With("source", SourceWorkItems)
+	if !done.Analyzed {
+		log.Warn("snapshot tables have no statistics: the database role must own them or have MAINTAIN")
+	}
+	if done.QualityErr != nil {
+		r.ErrorClass = classQuality
+		// The error itself can quote item content, so log only where and what kind it was.
+		attrs := []any{"error_class", classQuality, "cause", Classify(done.QualityErr)}
+		var rule quality.RuleError
+		if errors.As(done.QualityErr, &rule) {
+			attrs = append(attrs, "rule", rule.RuleID)
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(done.QualityErr, &pgErr) {
+			attrs = append(attrs, "sqlstate", pgErr.Code) // 57014 is a statement timeout
+		}
+		log.Error("data-quality rules failed: work items were saved, findings are from the last successful evaluation", attrs...)
+		return nil
+	}
+	rules := []any{}
+	for _, n := range res.Rules {
+		if n.Skipped {
+			rules = append(rules, slog.Group(n.RuleID, "skipped", true, "resolved", n.Resolved))
+			continue
+		}
+		rules = append(rules, slog.Group(n.RuleID, "open", n.Open, "new", n.New, "reopened", n.Reopened, "resolved", n.Resolved, "detail_changed", n.DetailChanged))
+	}
+	log.Info("data-quality rules evaluated", "changed", res.Changed, "open", res.TotalOpen(), "retired", res.Retired, slog.Group("rules", rules...))
+	return nil
 }
 
 // checkGone fails if a full read would mark too many live items gone. A credential that

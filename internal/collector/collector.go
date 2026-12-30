@@ -15,8 +15,10 @@ import (
 	"github.com/dsmithson/EngineeringActivity/internal/ado"
 	"github.com/dsmithson/EngineeringActivity/internal/facts"
 	"github.com/dsmithson/EngineeringActivity/internal/gitmirror"
+	"github.com/dsmithson/EngineeringActivity/internal/quality"
 	"github.com/dsmithson/EngineeringActivity/internal/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -77,9 +79,9 @@ type Collector struct {
 	Counters *ado.Counters
 	Log      *slog.Logger
 	Now      func() time.Time
-	// Quality evaluates the data-quality rules after each snapshot read; nil skips them. See
-	// store.FinishSnapshot for when it runs and what it must return.
-	Quality store.QualityFunc
+	// Quality evaluates the data-quality rules after each snapshot read (see
+	// store.FinishSnapshot); nil means quality.Run.
+	Quality func(ctx context.Context, tx pgx.Tx, organization, project string) (quality.Result, error)
 }
 
 type Request struct {
@@ -218,10 +220,12 @@ func (c *Collector) Run(ctx context.Context, req Request) error {
 		results = append(results, c.runWorkItems(ctx, log, runID, req))
 	}
 
-	failed := 0
+	failed, warning := 0, ""
 	for _, r := range results {
 		if r.err != nil {
 			failed++
+		} else if r.ErrorClass != "" {
+			warning = r.ErrorClass
 		}
 	}
 	outcome, class := "success", ""
@@ -230,6 +234,8 @@ func (c *Collector) Run(ctx context.Context, req Request) error {
 		outcome, class = "failed", results[0].ErrorClass
 	case failed > 0:
 		outcome = "partial"
+	case warning != "":
+		outcome, class = "partial", warning
 	}
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -239,6 +245,9 @@ func (c *Collector) Run(ctx context.Context, req Request) error {
 	log.Info("collection finished", "outcome", outcome, "sources_failed", failed, "duration_ms", c.Now().Sub(started).Milliseconds())
 	if failed > 0 {
 		return fmt.Errorf("%d of %d collection sources failed", failed, len(results))
+	}
+	if warning != "" {
+		return fmt.Errorf("everything was collected, but with a problem: %s", warning)
 	}
 	return nil
 }
@@ -275,7 +284,7 @@ func (c *Collector) runSource(ctx context.Context, log *slog.Logger, runID strin
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err == nil && w.Advance {
-		err = c.Store.Advance(pctx, source, scope, w.From, w.To, w.Reconciled)
+		err = c.Store.Advance(pctx, source, scope, w.From, w.To, w.Reconciled, res.ErrorClass)
 	}
 	res.err = err
 	res.Outcome = "success"
@@ -303,6 +312,9 @@ func (c *Collector) runSource(ctx context.Context, log *slog.Logger, runID strin
 	if err != nil {
 		slog.Error("source failed", append(attrs, "error_class", res.ErrorClass)...)
 	} else {
+		if res.ErrorClass != "" {
+			attrs = append(attrs, "error_class", res.ErrorClass)
+		}
 		slog.Info("source collected", attrs...)
 	}
 	return res

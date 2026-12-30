@@ -17,6 +17,7 @@ import (
 
 	"github.com/dsmithson/EngineeringActivity/internal/ado"
 	"github.com/dsmithson/EngineeringActivity/internal/facts"
+	"github.com/dsmithson/EngineeringActivity/internal/quality"
 	"github.com/dsmithson/EngineeringActivity/internal/store"
 	"github.com/jackc/pgx/v5"
 )
@@ -624,46 +625,111 @@ func TestSnapshotBurstAndFailedBatch(t *testing.T) {
 	}
 }
 
-func TestSnapshotQualityHook(t *testing.T) {
+func TestSnapshotQualityTransaction(t *testing.T) {
 	b := newBoardTest(t)
 	b.fake.items[1] = boardItem(1, "Bug", nil)
-	calls, changed := 0, false
-	var fail error
-	b.c.Quality = func(ctx context.Context, tx pgx.Tx, organization, project string) (bool, error) {
+	calls := 0
+	b.c.Quality = func(ctx context.Context, tx pgx.Tx, organization, project string) (quality.Result, error) {
 		calls++
 		var items, analyzed int
-		if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM wi_current WHERE organization = $1 AND project = $2),
-			(SELECT count(*) FROM pg_class WHERE relname IN ('work_item_snapshot', 'work_item_tags') AND reltuples >= 0)`, organization, project).Scan(&items, &analyzed); err != nil {
-			return false, err
-		}
 		var timeout string
-		if err := tx.QueryRow(ctx, `SHOW statement_timeout`).Scan(&timeout); err != nil || timeout != "30s" {
-			t.Errorf("rules run with statement_timeout %q %v", timeout, err)
+		if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM wi_current WHERE organization = $1 AND project = $2),
+			(SELECT count(*) FROM pg_class WHERE relname IN ('work_item_snapshot', 'work_item_tags') AND reltuples >= 0),
+			current_setting('statement_timeout')`, organization, project).Scan(&items, &analyzed, &timeout); err != nil {
+			return quality.Result{}, err
 		}
-		if items != 1 || analyzed != 2 {
-			t.Errorf("rules see %d items and %d analyzed tables", items, analyzed)
+		if items != 1 || analyzed != 2 || timeout != "30s" {
+			t.Errorf("rules see %d items, %d analyzed tables, timeout %s", items, analyzed, timeout)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO work_item_findings (organization, project, rule_id, work_item_id) VALUES ($1, $2, 'call', $3)`, organization, project, calls); err != nil {
-			return false, err
-		}
-		return changed, fail
+		return quality.Result{Changed: true}, nil
 	}
+	// Records the timeout in force when the version is raised, later in the same transaction.
+	ctx := context.Background()
+	if _, err := b.db.Pool.Exec(ctx, `CREATE TABLE test_timeout (value text);
+		CREATE FUNCTION test_timeout() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO test_timeout VALUES (current_setting('statement_timeout')); RETURN NEW; END $$;
+		CREATE TRIGGER test_timeout BEFORE UPDATE ON app_metadata FOR EACH ROW WHEN (NEW.key = 'work_item_snapshot_version') EXECUTE FUNCTION test_timeout()`); err != nil {
+		t.Fatal(err)
+	}
+	defer b.db.Pool.Exec(ctx, `DROP TRIGGER test_timeout ON app_metadata; DROP FUNCTION test_timeout(); DROP TABLE test_timeout`)
 	b.run(snapshotOnly)
-	b.run(snapshotOnly) // nothing changed; rules still run
-	if calls != 2 || b.version() != 1 {
+	b.run(snapshotOnly) // rules run even when no item changed
+	if calls != 2 || b.version() != 2 {
 		t.Fatalf("calls %d version %d", calls, b.version())
 	}
-	changed = true
+	b.want("timeouts after the rules", b.text(`SELECT string_agg(value, ',') FROM test_timeout`), "0,0")
+}
+
+func TestSnapshotFindings(t *testing.T) {
+	b := newBoardTest(t)
+	ctx := context.Background()
+	open := `SELECT coalesce(string_agg(rule_id || ' ' || work_item_id, ',' ORDER BY work_item_id), 'none') FROM work_item_findings WHERE resolved_at IS NULL`
+	b.fake.items[1] = boardItem(1, "Task", map[string]any{"System.Title": "Secret title", "System.AssignedTo": person(1, "Ann")})
 	b.run(snapshotOnly)
+	b.want("findings", b.text(open), "task-without-parent 1")
+	if log := b.logs.String(); !strings.Contains(log, `"task-without-parent":{"open":1,"new":1,"reopened":0,"resolved":0,"detail_changed":0}`) ||
+		strings.Contains(log, "Secret") || strings.Contains(log, "Ann") {
+		t.Fatalf("per-rule counts: %s", log)
+	}
+	b.run(snapshotOnly)
+	if b.version() != 1 {
+		t.Fatalf("version %d after an unchanged run", b.version())
+	}
+
+	// Only the findings change: this one reopens although no item was touched.
+	if _, err := b.db.Pool.Exec(ctx, `UPDATE work_item_findings SET resolved_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	b.run(snapshotOnly)
+	b.want("reopened", b.text(open), "task-without-parent 1")
+	b.want("run", b.lastRun(), "success 0/0/0/0")
 	if b.version() != 2 {
-		t.Fatal("changed findings must raise the version")
+		t.Fatalf("version %d after a findings-only change", b.version())
 	}
-	fail = errors.New("boom")
-	if err := b.c.Run(context.Background(), snapshotOnly); err == nil {
-		t.Fatal("a failing rule must fail the source")
+
+	// A rule times out after others have written: the item change and progress are kept, the
+	// findings are as they were, and the run is partial.
+	b.c.Quality = func(ctx context.Context, tx pgx.Tx, organization, project string) (quality.Result, error) {
+		if _, err := quality.Run(ctx, tx, organization, project); err != nil {
+			return quality.Result{}, err
+		}
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '20ms'`); err != nil {
+			return quality.Result{}, err
+		}
+		_, err := tx.Exec(ctx, `SELECT pg_sleep(5)`)
+		return quality.Result{Changed: true}, quality.RuleError{RuleID: "slow-rule", Err: err}
 	}
-	if n := count(t, b.db, `SELECT count(*) FROM work_item_findings`); n != 3 || b.version() != 2 {
-		t.Fatalf("failed rules left %d findings, version %d", n, b.version())
+	b.now = b.now.Add(5 * time.Minute)
+	b.fake.items[2] = boardItem(1, "Epic", nil)
+	b.fake.items[1] = boardItem(2, "Task", map[string]any{"System.Parent": float64(2)})
+	b.fake.changed = []int{1, 2}
+	b.logs.Reset()
+	if err := b.c.Run(ctx, snapshotOnly); err == nil {
+		t.Fatal("a failing rule must be reported")
+	}
+	b.want("findings after a failure", b.text(open), "task-without-parent 1")
+	b.want("items", b.lastRun(), "success 2/1/1/0")
+	b.want("run", b.text(`SELECT outcome || ' ' || error_class FROM collection_runs ORDER BY started_at DESC LIMIT 1`), "partial quality_rules")
+	b.want("checkpoint", b.text(`SELECT concat_ws(' ', last_outcome, last_error_class, watermark = $1) FROM sync_checkpoints`, b.now), "success quality_rules t")
+	if b.version() != 3 {
+		t.Fatalf("version %d: the item change must still be published", b.version())
+	}
+	if log := b.logs.String(); !strings.Contains(log, `"rule":"slow-rule","sqlstate":"57014"`) || !strings.Contains(log, "work items were saved") {
+		t.Fatalf("failure message: %s", log)
+	}
+	b.now = b.now.Add(5 * time.Minute)
+	b.fake.changed = nil
+	if err := b.c.Run(ctx, snapshotOnly); err == nil || b.version() != 3 {
+		t.Fatalf("failure without changes: %v, version %d", err, b.version())
+	}
+
+	// Once the rules work again the findings catch up and the warning clears.
+	b.c.Quality = nil
+	b.now = b.now.Add(5 * time.Minute)
+	b.run(snapshotOnly)
+	b.want("findings", b.text(open), "none")
+	b.want("checkpoint", b.text(`SELECT concat_ws(' ', last_outcome, last_error_class) FROM sync_checkpoints`), "success")
+	if b.version() != 4 {
+		t.Fatalf("version %d after recovery", b.version())
 	}
 }
 

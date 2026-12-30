@@ -34,6 +34,16 @@ type Result struct {
 	Changed bool
 }
 
+// RuleError says which rule failed. Err can quote item content, so log only the rule and an
+// error class.
+type RuleError struct {
+	RuleID string
+	Err    error
+}
+
+func (e RuleError) Error() string { return fmt.Sprintf("quality rule %s: %v", e.RuleID, e.Err) }
+func (e RuleError) Unwrap() error { return e.Err }
+
 // resolvedRetention is how long a resolved finding is kept.
 const resolvedRetention = 90 * 24 * time.Hour
 
@@ -80,7 +90,7 @@ func Run(ctx context.Context, tx pgx.Tx, organization, project string) (Result, 
 	for _, rule := range rules {
 		c, err := runRule(ctx, tx, rule, organization, project)
 		if err != nil {
-			return Result{}, fmt.Errorf("quality rule %s: %w", rule.ID, err)
+			return Result{}, RuleError{RuleID: rule.ID, Err: err}
 		}
 		res.Rules = append(res.Rules, c)
 		if c.New+c.Reopened+c.Resolved+c.DetailChanged > 0 {

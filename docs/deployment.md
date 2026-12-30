@@ -201,6 +201,11 @@ every item when iterations were added, renamed, moved or removed.
   `BOARD_WORK_ITEM_TYPES`, run once with
   `--mode reconcile --sources work_items --confirm-mass-deletion`.
 
+- **Error class `quality_rules`:** a data-quality rule failed, or a statement ran longer than 30
+  seconds. The work items were saved and collection continues, but the findings are from the last
+  successful evaluation. The run is recorded as `partial` and exits nonzero, while the source stays
+  `success` with this error class. The log names the rule.
+
 The number of items marked gone is logged as `gone`, and is also included in `updated`.
 
 The collector refreshes statistics on the snapshot tables, which needs their owner (the role that

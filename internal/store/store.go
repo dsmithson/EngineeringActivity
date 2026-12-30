@@ -458,10 +458,11 @@ func (s *Store) Checkpoint(ctx context.Context, source, scope string) (Checkpoin
 
 // Advance records a successful collection of [from, to). The watermark only moves
 // forward and coverage only extends backward, so a backfill never rewinds hourly progress.
-func (s *Store) Advance(ctx context.Context, source, scope string, from, to time.Time, reconciled bool) error {
+// warningClass names a problem that did not stop the source from collecting, or is "".
+func (s *Store) Advance(ctx context.Context, source, scope string, from, to time.Time, reconciled bool, warningClass string) error {
 	_, err := s.Pool.Exec(ctx, `INSERT INTO sync_checkpoints (source, scope, watermark, coverage_start, last_success_at, last_attempt_at,
 			last_reconcile_at, last_outcome, last_error_class)
-		VALUES ($1, $2, $4, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CASE WHEN $5 THEN CURRENT_TIMESTAMP END, 'success', NULL)
+		VALUES ($1, $2, $4, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CASE WHEN $5 THEN CURRENT_TIMESTAMP END, 'success', nullif($6, ''))
 		ON CONFLICT (source, scope) DO UPDATE SET
 			watermark = CASE WHEN sync_checkpoints.watermark IS NULL OR excluded.watermark > sync_checkpoints.watermark
 				THEN excluded.watermark ELSE sync_checkpoints.watermark END,
@@ -469,8 +470,8 @@ func (s *Store) Advance(ctx context.Context, source, scope string, from, to time
 				THEN excluded.coverage_start ELSE sync_checkpoints.coverage_start END,
 			last_success_at = CURRENT_TIMESTAMP, last_attempt_at = CURRENT_TIMESTAMP,
 			last_reconcile_at = coalesce(excluded.last_reconcile_at, sync_checkpoints.last_reconcile_at),
-			last_outcome = 'success', last_error_class = NULL`,
-		source, scope, from, to, reconciled)
+			last_outcome = 'success', last_error_class = excluded.last_error_class`,
+		source, scope, from, to, reconciled, warningClass)
 	return err
 }
 
@@ -495,7 +496,8 @@ type RunSource struct {
 	UnknownStats           int
 	// Requests counts Azure DevOps calls, including retries.
 	Requests, Retries, Throttles int
-	ErrorClass                   string
+	// ErrorClass explains a failure, or with a success outcome a problem worth reporting.
+	ErrorClass string
 }
 
 // RefreshWorkAreas tags commits whose work-area tags are missing or stale (see
