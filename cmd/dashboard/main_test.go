@@ -47,6 +47,16 @@ func TestBoardTimeZoneIsCheckedAtStartup(t *testing.T) {
 	}
 }
 
+func TestServerGetsTheBoardTimeZone(t *testing.T) {
+	for in, want := range map[string]string{"America/Denver": "America/Denver", "": "UTC"} {
+		t.Setenv("BOARD_TIME_ZONE", in)
+		app, err := newServer(false, nil)
+		if err != nil || app.BoardTimeZone.String() != want {
+			t.Fatalf("%q: %v, server %+v", in, err, app)
+		}
+	}
+}
+
 func TestDemoBind(t *testing.T) {
 	for _, tc := range []struct {
 		addr   string

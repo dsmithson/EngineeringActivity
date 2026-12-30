@@ -71,6 +71,16 @@ func TestTokensSelection(t *testing.T) {
 	}
 }
 
+func TestConfigGetsTheBoardTimeZone(t *testing.T) {
+	for in, want := range map[string]string{"America/Denver": "America/Denver", "": "UTC"} {
+		t.Setenv("BOARD_TIME_ZONE", in)
+		cfg, err := loadConfig()
+		if err != nil || cfg.BoardTimeZone.String() != want {
+			t.Fatalf("%q: %v, config %+v", in, err, cfg)
+		}
+	}
+}
+
 func TestRunValidationBeforeConnecting(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	base := func(t *testing.T) {
