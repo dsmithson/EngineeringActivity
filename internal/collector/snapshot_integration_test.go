@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -102,6 +103,7 @@ type boardTest struct {
 	fake *fakeADO
 	c    *Collector
 	now  time.Time
+	logs bytes.Buffer // of c
 }
 
 func newBoardTest(t *testing.T) *boardTest {
@@ -110,6 +112,7 @@ func newBoardTest(t *testing.T) *boardTest {
 	b.fake.items = map[int]facts.Revision{}
 	b.fake.iterations = []facts.Iteration{{Path: "proj", Name: "proj"}}
 	b.c = b.collector()
+	b.c.Log = slog.New(slog.NewJSONHandler(&b.logs, nil))
 	return b
 }
 
@@ -117,7 +120,7 @@ func (b *boardTest) collector() *Collector {
 	return &Collector{
 		Config: Config{Organization: "org", Project: "proj", WorkItemTypes: []string{"Task"}, BoardWorkItemTypes: boardTypes,
 			CompletionStates: facts.ParseCompletionStates("closed"), Overlap: 2 * time.Hour, Bootstrap: 7 * 24 * time.Hour,
-			ReconcileEvery: 24 * time.Hour, ReconcileWindow: 7 * 24 * time.Hour, Concurrency: 4},
+			ReconcileEvery: 24 * time.Hour, ReconcileWindow: 7 * 24 * time.Hour, Concurrency: 4, MaxGonePercent: 20},
 		ADO: b.fake, Store: b.db, Counters: &ado.Counters{}, Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		Now: func() time.Time { return b.now },
 	}
@@ -316,6 +319,112 @@ func TestSnapshotSurvivesLostAccess(t *testing.T) {
 		t.Fatal("an empty project was accepted")
 	}
 	b.want("item", b.gone(1), "live")
+}
+
+// Renaming an iteration changes its items' path without reporting them as changed.
+func TestSnapshotIterationRename(t *testing.T) {
+	b := newBoardTest(t)
+	iterations := func(names ...string) (out []facts.Iteration) {
+		for _, n := range names {
+			out = append(out, facts.Iteration{Path: `proj\` + n, Name: n, Depth: 1})
+		}
+		return out
+	}
+	path := `SELECT iteration_path FROM work_item_snapshot WHERE work_item_id = 1`
+	b.fake.iterations = iterations("Sprint 1", "Sprint 2")
+	b.fake.items[1] = boardItem(1, "Bug", map[string]any{"System.IterationPath": `proj\Sprint 1`})
+	b.run(snapshotOnly)
+
+	b.now = b.now.Add(2 * time.Hour)
+	b.fake.iterations = iterations("Sprint One", "Sprint 2")
+	b.fake.items[1] = boardItem(1, "Bug", map[string]any{"System.IterationPath": `proj\Sprint One`})
+	b.fake.failBatch = func([]int) error { return errors.New("boom") }
+	if err := b.c.Run(context.Background(), snapshotOnly); err == nil {
+		t.Fatal("expected failure")
+	}
+	// The retry must still know that a full read is needed.
+	b.fake.failBatch = nil
+	b.run(snapshotOnly)
+	b.want("path", b.text(path), `proj\Sprint One`)
+	b.want("orphaned paths", b.text(`SELECT count(*)::text FROM work_item_snapshot s WHERE NOT EXISTS (SELECT 1 FROM iterations i WHERE i.path = s.iteration_path)`), "0")
+
+	// New dates alone need no full read.
+	b.now = b.now.Add(2 * time.Hour)
+	b.fake.iterations[0].Start = &b.now
+	b.run(snapshotOnly)
+	b.want("dates-only run", b.lastRun(), "success 0/0/0/0")
+}
+
+func TestSnapshotMassDeletion(t *testing.T) {
+	b := newBoardTest(t)
+	const items = 400 // two batches
+	for id := 1; id <= items; id++ {
+		b.fake.items[id] = boardItem(1, "Bug", nil)
+	}
+	b.run(snapshotOnly)
+	reconcile := Request{Mode: ModeReconcile, Sources: snapshotOnly.Sources}
+	live := `SELECT count(*)::text FROM work_item_snapshot WHERE gone_at IS NULL`
+
+	// 60 of the first batch's 200 is a lot for one batch, but only 15% of the run.
+	for id := 1; id <= 60; id++ {
+		delete(b.fake.items, id)
+	}
+	b.logs.Reset()
+	b.run(reconcile)
+	b.want("live after ordinary clean-up", b.text(live), "340")
+	if !strings.Contains(b.logs.String(), `"gone":60`) {
+		t.Fatalf("gone items not logged separately: %s", b.logs.String())
+	}
+
+	// 69 of 340 is over 20%. Nothing may be written, not even other changes from the same read.
+	for id := 201; id <= 235; id++ {
+		delete(b.fake.items, id)
+	}
+	for id := 301; id <= 334; id++ {
+		b.fake.items[id] = boardItem(1, "Bug", map[string]any{"System.TeamProject": "elsewhere"})
+	}
+	b.fake.items[100].Fields["System.Title"] = "Renamed"
+	b.fake.states = []string{"Active"}
+	before := b.text(`SELECT concat(version.value, vocabulary.value, (SELECT string_agg(s::text, ',') FROM work_item_type_states s), (SELECT string_agg(k::text, ',') FROM work_item_snapshot k))
+		FROM app_metadata version, app_metadata vocabulary WHERE version.key = 'work_item_snapshot_version' AND vocabulary.key = 'work_item_vocab_refreshed_at'`)
+	b.now = b.now.Add(time.Minute)
+	b.logs.Reset()
+	if err := b.c.Run(context.Background(), reconcile); err == nil {
+		t.Fatal("mass deletion accepted")
+	}
+	after := b.text(`SELECT concat(version.value, vocabulary.value, (SELECT string_agg(s::text, ',') FROM work_item_type_states s), (SELECT string_agg(k::text, ',') FROM work_item_snapshot k))
+		FROM app_metadata version, app_metadata vocabulary WHERE version.key = 'work_item_snapshot_version' AND vocabulary.key = 'work_item_vocab_refreshed_at'`)
+	if after != before {
+		t.Fatal("a refused read wrote to the snapshot")
+	}
+	b.want("class", b.text(`SELECT last_error_class FROM sync_checkpoints WHERE source = 'work_items'`), "mass_deletion")
+	if log := b.logs.String(); !strings.Contains(log, "69 of 340") || !strings.Contains(log, "credential") || !strings.Contains(log, "--confirm-mass-deletion") {
+		t.Fatalf("operator guidance missing: %s", log)
+	}
+
+	// The share is configurable, and an operator can confirm a single run.
+	b.c.Config.MaxGonePercent = 21
+	b.run(reconcile)
+	b.want("live with a higher limit", b.text(live), "271")
+	for id := 1; id <= items; id++ {
+		delete(b.fake.items, id)
+	}
+	reconcile.ConfirmMassDeletion = true
+	b.run(reconcile)
+	b.want("live after confirming", b.text(live), "0")
+}
+
+func TestSnapshotSmallProjectCleanUp(t *testing.T) {
+	b := newBoardTest(t)
+	for id := 1; id <= 20; id++ {
+		b.fake.items[id] = boardItem(1, "Bug", nil)
+	}
+	b.run(snapshotOnly)
+	for id := 1; id <= 19; id++ {
+		delete(b.fake.items, id)
+	}
+	b.run(Request{Mode: ModeReconcile, Sources: snapshotOnly.Sources})
+	b.want("live", b.text(`SELECT count(*)::text FROM work_item_snapshot WHERE gone_at IS NULL`), "1")
 }
 
 func TestSnapshotUnusableItemKeepsItsRow(t *testing.T) {

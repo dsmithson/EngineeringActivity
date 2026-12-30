@@ -126,6 +126,7 @@ func run(args []string, log *slog.Logger) error {
 	days := fs.Int("days", 0, "backfill shortcut: start this many days before now")
 	sources := fs.String("sources", "", "comma-separated list of sources: commits, pull_requests, tasks (these three by default) and work_items (only when named)")
 	allowFixture := fs.Bool("allow-fixture-db", false, "permit writing live data into a database containing development fixtures")
+	confirmGone := fs.Bool("confirm-mass-deletion", false, "accept that many work items are gone from the snapshot; use once, with --sources work_items")
 	deadline := fs.Duration("deadline", 0, "maximum run time (default 50m scheduled, 12h backfill)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -133,7 +134,7 @@ func run(args []string, log *slog.Logger) error {
 	if fs.NArg() > 0 && fs.Arg(0) != "run" {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	req := collector.Request{Mode: *mode, Sources: map[string]bool{}}
+	req := collector.Request{Mode: *mode, Sources: map[string]bool{}, ConfirmMassDeletion: *confirmGone}
 	var err error
 	if req.From, err = parseTime(*from); err != nil {
 		return err
@@ -157,6 +158,9 @@ func run(args []string, log *slog.Logger) error {
 			return fmt.Errorf("unknown source %q", s)
 		}
 		req.Sources[s] = true
+	}
+	if req.ConfirmMassDeletion && !req.Sources[collector.SourceWorkItems] {
+		return errors.New("--confirm-mass-deletion needs --sources work_items")
 	}
 
 	org := os.Getenv("AZURE_DEVOPS_ORG")
@@ -183,6 +187,9 @@ func run(args []string, log *slog.Logger) error {
 	}
 	if cfg.Concurrency, err = strconv.Atoi(env("COLLECTOR_CONCURRENCY", "4")); err != nil || cfg.Concurrency < 1 || cfg.Concurrency > 16 {
 		return errors.New("COLLECTOR_CONCURRENCY must be 1-16")
+	}
+	if cfg.MaxGonePercent, err = strconv.Atoi(env("BOARD_MAX_GONE_PERCENT", "20")); err != nil || cfg.MaxGonePercent < 0 || cfg.MaxGonePercent > 100 {
+		return errors.New("BOARD_MAX_GONE_PERCENT must be 0-100")
 	}
 	if cfg.Organization == "" || cfg.Project == "" {
 		return errors.New("AZURE_DEVOPS_ORG and AZURE_DEVOPS_PROJECT are required")

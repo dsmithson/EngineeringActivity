@@ -50,7 +50,9 @@ func (c *Collector) runWorkItems(ctx context.Context, log *slog.Logger, runID st
 		}
 		defer release()
 	}
-	return c.runSource(ctx, log, runID, req, SourceWorkItems, c.Config.Project, c.collectWorkItems)
+	return c.runSource(ctx, log, runID, req, SourceWorkItems, c.Config.Project, func(ctx context.Context, w Window, r *store.RunSource) error {
+		return c.collectWorkItems(ctx, req, w, r)
+	})
 }
 
 // skipWorkItems records the source as skipped and leaves its checkpoint alone.
@@ -64,38 +66,65 @@ func (c *Collector) skipWorkItems(ctx context.Context, log *slog.Logger, runID s
 	return res
 }
 
+// massDeletionMinimum is how many items must go in one read before their share matters, so
+// that ordinary clean-up in a small project never needs confirming.
+const massDeletionMinimum = 20
+
 // collectWorkItems refreshes the work item snapshot. The ids to read are the union of items
 // changed since the window start and both ends of every parent-child link changed since then:
-// re-parenting often leaves the child's revision and changed date as they were. A full read
-// takes every item in the project plus every stored live item, which finds deletions and moves.
-func (c *Collector) collectWorkItems(ctx context.Context, w Window, r *store.RunSource) error {
+// re-parenting often leaves the child's revision and changed date as they were.
+//
+// A full read takes every item in the project plus every stored live item, which finds
+// deletions and moves. It happens on the first run, daily, and when iteration paths changed,
+// because a renamed iteration gives its items a new path without reporting them as changed.
+// It writes nothing until everything has been read and checked.
+func (c *Collector) collectWorkItems(ctx context.Context, req Request, w Window, r *store.RunSource) error {
 	org, project := c.Config.Organization, c.Config.Project
-	if err := c.refreshVocabulary(ctx, w.Reconciled); err != nil {
+	vocabulary, err := c.readVocabulary(ctx, w.Reconciled)
+	if err != nil {
 		return err
 	}
-	ids, err := c.ADO.ChangedWorkItemIDs(ctx, c.Config.BoardWorkItemTypes, w.From)
+	full, since := w.Reconciled, w.From
+	if vocabulary != nil && !full {
+		if full, err = c.Store.IterationPathsChanged(ctx, org, project, vocabulary.iterations); err != nil {
+			return err
+		}
+		if full {
+			c.Log.Info("iteration paths changed: reading every work item", "source", SourceWorkItems)
+			since = time.Unix(0, 0).UTC()
+		}
+	}
+	ids, err := c.ADO.ChangedWorkItemIDs(ctx, c.Config.BoardWorkItemTypes, since)
 	if err != nil {
 		return err
 	}
 	var more []int
-	if w.Reconciled {
+	if full {
 		more, err = c.Store.LiveSnapshotIDs(ctx, org, project)
 	} else {
-		more, err = c.ADO.ChangedHierarchyLinkIDs(ctx, w.From)
+		more, err = c.ADO.ChangedHierarchyLinkIDs(ctx, since)
 	}
 	if err != nil {
 		return err
 	}
-	if w.Reconciled && len(ids) == 0 && len(more) > 0 {
-		// A credential that lost access to work items gets empty answers, not errors.
-		return errors.New("Azure DevOps lists no work items, but the snapshot has some; check the credential's access")
-	}
+	listed := len(ids)
 	ids = append(ids, more...)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 	r.Fetched = len(ids)
 
 	var mu sync.Mutex
+	apply := func(ctx context.Context, b store.SnapshotBatch) error {
+		counts, err := c.Store.ApplySnapshot(ctx, org, project, b)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		r.Counts.Add(counts)
+		return nil
+	}
+	held := []store.SnapshotBatch{} // a full read's batches, until they are checked
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(max(1, c.Config.Concurrency))
 	for chunk := range slices.Chunk(ids, ado.WorkItemBatchSize) {
@@ -108,30 +137,74 @@ func (c *Collector) collectWorkItems(ctx context.Context, w Window, r *store.Run
 			if err != nil {
 				return err
 			}
-			counts, err := c.Store.ApplySnapshot(gctx, org, project, batch)
-			if err != nil {
-				return err
-			}
 			mu.Lock()
-			defer mu.Unlock()
-			r.Counts.Add(counts)
 			r.UnknownStats += unusable
-			return nil
+			if full {
+				held = append(held, batch)
+			}
+			mu.Unlock()
+			if full {
+				return nil
+			}
+			return apply(gctx, batch)
 		})
 	}
 	if err := g.Wait(); err != nil {
 		return err
 	}
-	if w.Reconciled {
+	if full {
+		if !req.ConfirmMassDeletion {
+			if err := c.checkGone(listed, more, held); err != nil {
+				return err
+			}
+		}
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(max(1, c.Config.Concurrency))
+		for _, batch := range held {
+			g.Go(func() error { return apply(gctx, batch) })
+		}
+		if err := g.Wait(); err != nil {
+			return err
+		}
 		if err := c.Store.PurgeGoneItems(ctx, org, project, c.Now()); err != nil {
 			return err
 		}
 	}
-	analyzed, err := c.Store.FinishSnapshot(ctx, org, project, w.Reconciled, c.Quality)
+	// Only after the items: until this commits, a retry still sees that iterations changed.
+	if vocabulary != nil {
+		if err := c.Store.ReplaceVocabulary(ctx, org, project, vocabulary.states, vocabulary.iterations, c.Now()); err != nil {
+			return err
+		}
+	}
+	analyzed, err := c.Store.FinishSnapshot(ctx, org, project, full, c.Quality)
 	if err == nil && !analyzed {
 		c.Log.Warn("snapshot tables have no statistics: the database role must own them or have MAINTAIN", "source", SourceWorkItems)
 	}
 	return err
+}
+
+// checkGone fails if a full read would mark too many live items gone. A credential that
+// lost access gets missing items and empty lists from Azure DevOps, not errors.
+func (c *Collector) checkGone(listed int, live []int, batches []store.SnapshotBatch) error {
+	if listed == 0 && len(live) > 0 {
+		return massDeletionError{gone: len(live), live: len(live)}
+	}
+	isLive := make(map[int]bool, len(live))
+	for _, id := range live {
+		isLive[id] = true
+	}
+	gone := 0
+	for _, b := range batches {
+		for _, id := range slices.Concat(b.Deleted, b.NotListed) {
+			if isLive[id] {
+				gone++
+			}
+		}
+	}
+	if gone >= massDeletionMinimum && gone*100 > len(live)*c.Config.MaxGonePercent {
+		return massDeletionError{gone: gone, live: len(live)}
+	}
+	return nil
 }
 
 // sortBatch decides what each requested id's response means. Items that cannot be read are
@@ -163,34 +236,36 @@ func (c *Collector) sortBatch(ids []int, items map[int]facts.Revision) (batch st
 	return batch, unusable, nil
 }
 
-func (c *Collector) refreshVocabulary(ctx context.Context, force bool) error {
-	now := c.Now()
+type vocabulary struct {
+	states     map[string][]facts.WorkItemState
+	iterations []facts.Iteration
+}
+
+// readVocabulary reads states and iterations when they are due, and returns nil otherwise.
+func (c *Collector) readVocabulary(ctx context.Context, force bool) (*vocabulary, error) {
 	last, err := c.Store.VocabularyRefreshedAt(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !force && now.Sub(last) < vocabularyEvery {
-		return nil
+	if !force && c.Now().Sub(last) < vocabularyEvery {
+		return nil, nil
 	}
-	states := map[string][]facts.WorkItemState{}
+	v := &vocabulary{states: map[string][]facts.WorkItemState{}}
 	for _, t := range c.Config.BoardWorkItemTypes {
 		list, err := c.ADO.WorkItemTypeStates(ctx, t)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(list) == 0 {
 			// Normal when the project's process lacks a default type, such as User Story.
 			c.Log.Warn("work item type does not exist in this project", "source", SourceWorkItems, "work_item_type", t)
 			continue
 		}
-		states[t] = list
+		v.states[t] = list
 	}
-	if len(states) == 0 {
-		return configError{"none of the board work item types exist in this project"}
+	if len(v.states) == 0 {
+		return nil, configError{"none of the board work item types exist in this project"}
 	}
-	iterations, err := c.ADO.Iterations(ctx)
-	if err != nil {
-		return err
-	}
-	return c.Store.ReplaceVocabulary(ctx, c.Config.Organization, c.Config.Project, states, iterations, now)
+	v.iterations, err = c.ADO.Iterations(ctx)
+	return v, err
 }

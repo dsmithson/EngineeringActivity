@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/dsmithson/EngineeringActivity/internal/facts"
@@ -79,6 +80,7 @@ func (s *Store) ApplySnapshot(ctx context.Context, organization, project string,
 				return err
 			}
 			counts.Updated += int(tag.RowsAffected())
+			counts.Gone += int(tag.RowsAffected())
 		}
 		if counts.Inserted+counts.Updated == 0 {
 			return nil
@@ -190,6 +192,26 @@ func (s *Store) VocabularyRefreshedAt(ctx context.Context) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	return at, err
+}
+
+// IterationPathsChanged reports whether the project's iteration paths differ from the stored
+// ones. Renaming or moving an iteration gives its items a new path without changing them.
+func (s *Store) IterationPathsChanged(ctx context.Context, organization, project string, iterations []facts.Iteration) (bool, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT path FROM iterations WHERE organization = $1 AND project = $2`, organization, project)
+	if err != nil {
+		return false, err
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, err
+	}
+	current := make([]string, len(iterations))
+	for i, it := range iterations {
+		current[i] = it.Path
+	}
+	slices.Sort(stored)
+	slices.Sort(current)
+	return !slices.Equal(stored, current), nil
 }
 
 // ReplaceVocabulary stores the project's states by work item type and its iteration tree,

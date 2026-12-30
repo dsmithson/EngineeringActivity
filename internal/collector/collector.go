@@ -56,7 +56,9 @@ type Config struct {
 	ReconcileEvery     time.Duration
 	ReconcileWindow    time.Duration
 	Concurrency        int
-	AllowFixtureDB     bool
+	// MaxGonePercent is the share of live snapshot items one full read may mark gone.
+	MaxGonePercent int
+	AllowFixtureDB bool
 }
 
 // Mirror is the Git access the collector needs; *gitmirror.Mirror implements it.
@@ -85,6 +87,8 @@ type Request struct {
 	From    time.Time
 	To      time.Time
 	Sources map[string]bool // empty means the activity sources
+	// ConfirmMassDeletion accepts any number of items gone from the snapshot in this run.
+	ConfirmMassDeletion bool
 }
 
 func (r Request) wants(source string) bool {
@@ -289,6 +293,12 @@ func (c *Collector) runSource(ctx context.Context, log *slog.Logger, runID strin
 		"duration_ms", c.Now().Sub(res.StartedAt).Milliseconds()}
 	if res.WindowStart != nil {
 		attrs = append(attrs, "window_start", res.WindowStart.Format(time.RFC3339), "window_end", res.WindowEnd.Format(time.RFC3339), "reconciled", w.Reconciled)
+	}
+	if source == SourceWorkItems {
+		attrs = append(attrs, "gone", res.Counts.Gone)
+	}
+	if detail := operatorDetail(err); detail != "" {
+		attrs = append(attrs, "detail", detail)
 	}
 	if err != nil {
 		slog.Error("source failed", append(attrs, "error_class", res.ErrorClass)...)

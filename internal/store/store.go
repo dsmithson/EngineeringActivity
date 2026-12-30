@@ -40,12 +40,16 @@ func (s *Store) Close() { s.Pool.Close() }
 func (s *Store) Ping(ctx context.Context) error { return s.Pool.Ping(ctx) }
 
 // Counts reports how an upsert batch changed the database.
-type Counts struct{ Inserted, Updated, Unchanged int }
+type Counts struct {
+	Inserted, Updated, Unchanged int
+	Gone                         int // snapshot items marked gone; also counted in Updated
+}
 
 func (c *Counts) Add(o Counts) {
 	c.Inserted += o.Inserted
 	c.Updated += o.Updated
 	c.Unchanged += o.Unchanged
+	c.Gone += o.Gone
 }
 
 // collectorLockKey guards against concurrent collectors writing the same facts.

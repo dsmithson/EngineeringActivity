@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 
 	"github.com/dsmithson/EngineeringActivity/internal/gitmirror"
@@ -29,6 +30,7 @@ func Classify(err error) string {
 	var pgErr *pgconn.PgError
 	var netErr net.Error
 	var cfg configError
+	var gone massDeletionError
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
@@ -38,6 +40,8 @@ func Classify(err error) string {
 		return "locked"
 	case errors.As(err, &cfg):
 		return "config"
+	case errors.As(err, &gone):
+		return "mass_deletion"
 	case status == 401 || status == 403:
 		return "auth"
 	case status == 404:
@@ -62,3 +66,24 @@ func Classify(err error) string {
 type configError struct{ msg string }
 
 func (e configError) Error() string { return e.msg }
+
+// massDeletionError stops a full read that would mark a large part of the snapshot gone.
+type massDeletionError struct{ gone, live int }
+
+func (e massDeletionError) Error() string {
+	return fmt.Sprintf("Azure DevOps no longer returns %d of %d work items in the snapshot, so nothing was written. "+
+		"First check that the collector's credential can still read every area of the project. "+
+		"If the items really were deleted, moved or are of a type no longer collected, run once with "+
+		"--mode reconcile --sources work_items --confirm-mass-deletion", e.gone, e.live)
+}
+
+// operatorDetail is the message of errors written for operators, which never contain secrets
+// or work item content, and "" for everything else.
+func operatorDetail(err error) string {
+	var cfg configError
+	var gone massDeletionError
+	if errors.As(err, &cfg) || errors.As(err, &gone) {
+		return err.Error()
+	}
+	return ""
+}
