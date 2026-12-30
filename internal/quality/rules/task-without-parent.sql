@@ -7,4 +7,4 @@ FROM wi_current c
 WHERE c.organization = $1 AND c.project = $2
   AND c.work_item_type = 'Task'
   AND c.parent_id IS NULL
-  AND c.state_category NOT IN ('Completed', 'Removed')
+  AND c.state_category NOT IN ('Completed', 'Removed', 'Unknown')

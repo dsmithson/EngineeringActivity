@@ -3,8 +3,10 @@
 -- title: No release in the current sprint
 -- description: The item is in the current sprint, and neither it nor any of its parents has a release tag. Add a release tag.
 -- requires-key: release
--- The current iteration is the deepest dated node that contains today (UTC), so a sprint wins
--- over its release node. Items below that node count as being in it.
+-- The current iteration is the deepest dated node that contains today (UTC). Between sprints
+-- that is the release node, so an item counts as being in it only when it is on exactly that
+-- node, or on a node below it that has no dates of its own and no dated node in between.
+-- Items in other sprints, finished or planned, are never flagged.
 WITH RECURSIVE
 dated AS (
     SELECT i.path, i.depth
@@ -16,6 +18,20 @@ dated AS (
 cur AS (
     SELECT path FROM dated WHERE depth = (SELECT max(depth) FROM dated)
 ),
+in_cur AS (
+    SELECT cur.path AS path FROM cur
+    UNION
+    SELECT n.path
+    FROM cur
+    JOIN iterations n ON n.organization = $1 AND n.project = $2
+     AND left(n.path, length(cur.path) + 1) = cur.path || '\'
+    WHERE n.start_date IS NULL AND n.finish_date IS NULL
+      AND NOT EXISTS (SELECT 1 FROM iterations a
+                      WHERE a.organization = $1 AND a.project = $2
+                        AND left(n.path, length(a.path) + 1) = a.path || '\'
+                        AND left(a.path, length(cur.path) + 1) = cur.path || '\'
+                        AND (a.start_date IS NOT NULL OR a.finish_date IS NOT NULL))
+),
 rel AS NOT MATERIALIZED (
     SELECT DISTINCT work_item_id
     FROM work_item_tags
@@ -26,9 +42,7 @@ cand AS (
     FROM wi_current c
     WHERE c.organization = $1 AND c.project = $2
       AND c.state_category <> 'Removed'
-      AND EXISTS (SELECT 1 FROM cur
-                  WHERE c.iteration_path = cur.path
-                     OR left(c.iteration_path, length(cur.path) + 1) = cur.path || '\')
+      AND c.iteration_path IN (SELECT path FROM in_cur)
       AND NOT EXISTS (SELECT 1 FROM rel r WHERE r.work_item_id = c.work_item_id)
 ),
 -- Walk up from each candidate; the depth limit stops a parent loop.

@@ -8,4 +8,4 @@ FROM wi_current c
 JOIN wi_current p ON (p.organization, p.project, p.work_item_id) = (c.organization, c.project, c.parent_id)
 WHERE c.organization = $1 AND c.project = $2
   AND p.state_category = 'Completed'
-  AND c.state_category NOT IN ('Completed', 'Removed')
+  AND c.state_category NOT IN ('Completed', 'Removed', 'Unknown')
