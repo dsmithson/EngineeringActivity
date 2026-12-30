@@ -42,10 +42,10 @@ func seedWorkItemDB(t *testing.T, s *Store) {
 	clean()
 	t.Cleanup(clean)
 	stmts := []string{
-		`INSERT INTO identities (identity_id, kind, display_name, is_service) VALUES ('dbapi:a', 'fixture', 'Ann Api', false), ('dbapi:b', 'fixture', 'Bo Api', true)`,
+		`INSERT INTO identities (identity_id, kind, display_name, is_service) VALUES ('dbapi:a', 'fixture', 'Ann Api', false), ('dbapi:b', 'fixture', 'Bo Api', true), ('dbapi:c', 'fixture', 'Bo Api', true)`,
 		`INSERT INTO work_item_type_states (organization, project, work_item_type, state, category, color, sort_order)
 		 SELECT 'dbapi', 'DBAPI', t, st.s, st.c, 'aaaaaa', st.n FROM unnest(ARRAY['Feature', 'User Story', 'Bug', 'Task']) t,
-		 (VALUES (1, 'New', 'Proposed'), (2, 'Active', 'InProgress'), (3, 'Closed', 'Completed'), (4, 'Removed', 'Removed')) AS st(n, s, c)`,
+		 (VALUES (1, 'New', 'Proposed'), (2, 'Active', 'InProgress'), (3, 'Closed', 'Completed'), (4, 'Removed', 'Removed'), (5, 'Review', 'InProgress')) AS st(n, s, c)`,
 		`INSERT INTO iterations VALUES ('dbapi', 'DBAPI', 'DBAPI', 'DBAPI', 0, NULL, NULL),
 			('dbapi', 'DBAPI', 'DBAPI\Release', 'Release', 1, '2026-12-01', '2027-01-31'),
 			('dbapi', 'DBAPI', 'DBAPI\Release\Sprint 1', 'Sprint 1', 2, '2026-12-23', '2027-01-05')`,
@@ -252,8 +252,10 @@ func TestWorkItemsTagOnDatabase(t *testing.T) {
 		{"parent set", `UPDATE work_item_snapshot SET parent_id = 1 WHERE project = 'DBAPI' AND work_item_id = 3`, `UPDATE work_item_snapshot SET parent_id = NULL WHERE project = 'DBAPI' AND work_item_id = 3`},
 		{"parent moved", `UPDATE work_item_snapshot SET parent_id = 5 WHERE project = 'DBAPI' AND work_item_id = 2`, `UPDATE work_item_snapshot SET parent_id = 1 WHERE project = 'DBAPI' AND work_item_id = 2`},
 		{"parent removed", `UPDATE work_item_snapshot SET parent_id = NULL WHERE project = 'DBAPI' AND work_item_id = 2`, `UPDATE work_item_snapshot SET parent_id = 1 WHERE project = 'DBAPI' AND work_item_id = 2`},
-		{"state", `UPDATE work_item_snapshot SET state = 'Closed' WHERE project = 'DBAPI' AND work_item_id = 3`, `UPDATE work_item_snapshot SET state = 'Active' WHERE project = 'DBAPI' AND work_item_id = 3`},
+		{"state, same category", `UPDATE work_item_snapshot SET state = 'Review' WHERE project = 'DBAPI' AND work_item_id = 3`, `UPDATE work_item_snapshot SET state = 'Active' WHERE project = 'DBAPI' AND work_item_id = 3`},
+		{"state, other category", `UPDATE work_item_snapshot SET state = 'Closed' WHERE project = 'DBAPI' AND work_item_id = 3`, `UPDATE work_item_snapshot SET state = 'Active' WHERE project = 'DBAPI' AND work_item_id = 3`},
 		{"assignee", `UPDATE work_item_snapshot SET assignee_identity_id = 'dbapi:b' WHERE project = 'DBAPI' AND work_item_id = 3`, `UPDATE work_item_snapshot SET assignee_identity_id = 'unassigned' WHERE project = 'DBAPI' AND work_item_id = 3`},
+		{"assignee, same display name", `UPDATE work_item_snapshot SET assignee_identity_id = 'dbapi:c' WHERE project = 'DBAPI' AND work_item_id = 2`, `UPDATE work_item_snapshot SET assignee_identity_id = 'dbapi:b' WHERE project = 'DBAPI' AND work_item_id = 2`},
 		{"changed date", `UPDATE work_item_snapshot SET changed_at = '2026-02-01' WHERE project = 'DBAPI' AND work_item_id = 3`, `UPDATE work_item_snapshot SET changed_at = '2026-01-01' WHERE project = 'DBAPI' AND work_item_id = 3`},
 		{"title", `UPDATE work_item_snapshot SET title = 'Three!' WHERE project = 'DBAPI' AND work_item_id = 3`, `UPDATE work_item_snapshot SET title = 'Three' WHERE project = 'DBAPI' AND work_item_id = 3`},
 		{"priority NULL to 0", `UPDATE work_item_snapshot SET priority = 0 WHERE project = 'DBAPI' AND work_item_id = 3`, `UPDATE work_item_snapshot SET priority = NULL WHERE project = 'DBAPI' AND work_item_id = 3`},
