@@ -9,7 +9,7 @@ encodes the rules below.
 
 ## Coverage
 
-`rpt_collection_status` lists, per source (`commits`, `pull_requests`, `tasks`) and scope
+`rpt_collection_status` lists, per source (`commits`, `pull_requests`, `tasks`, `work_items`) and scope
 (repository id or project):
 
 - `coverage_start` — earliest instant a successful run (normally a backfill) has covered.
@@ -17,6 +17,7 @@ encodes the rules below.
 
 Report only on `[coverage_start, watermark)`. Work items changed inside the covered period carry
 their full history, so task events older than `coverage_start` exist but are incomplete.
+`work_items` is the work item snapshot: current state only, as of its `watermark`.
 Branches deleted or force-pushed before the first collection may be missing from history.
 
 ## Views
