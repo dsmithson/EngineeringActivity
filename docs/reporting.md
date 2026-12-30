@@ -119,19 +119,31 @@ ids only; join titles from `/api/v1/work-items?gone=1`.
 
 ```jsonc
 { "dataset": "fixture",
-  "rulesAvailable": false,
-  "rules": [{"id": "hierarchy-skip", "severity": null, "title": null, "description": null, "count": 2}],
-  "findings": [{"rule": "hierarchy-skip", "id": 509024, "detail": {"parent": 501205}, "firstSeen": "2026-12-24T18:00:00Z"}],
-  "recentlyResolved": [{"rule": "...", "id": 1, "detail": {}, "firstSeen": "...", "resolvedAt": "..."}],
+  "rulesAvailable": true,
+  "rules": [
+    {"id": "open-child-closed-parent", "severity": "error", "title": "Open item under a closed parent",
+     "description": "The parent is closed but this item is not. Reopen the parent, or close or remove this item.", "count": 1},
+    {"id": "release-mismatch", "severity": "error", "title": "...", "description": "...", "count": 2}
+    // ... 11 rules in all: errors first, then warnings, then info, each group by id
+  ],
+  "findings": [{"rule": "hierarchy-skip", "id": 509024, "detail": {"parent": 501205, "parentType": "Feature"}, "firstSeen": "2026-12-24T22:00:00Z"}],
+  "recentlyResolved": [{"rule": "task-without-parent", "id": 509017, "detail": {}, "firstSeen": "2026-12-14T22:00:00Z", "resolvedAt": "2026-12-24T22:00:00Z"}],
   "stats": {"items": 564, "removed": 16, "gone": 2, "bugsWithoutParent": 18} }
 ```
 
-`rules` lists every embedded data-quality rule (`internal/quality/rules/*.sql`), errors first, then
-warnings, then info, each by id, with its severity, title and description (which says what to change) and
-the number of open findings, 0 included. A finding whose rule this build does not know, for example one
-left by a newer release, is still listed in `findings` and appears in `rules` with only its id and count
-(`severity`, `title` and `description` null). `rulesAvailable` is `false` only when no catalog is wired
-in (never in the shipped server), in which case every rule looks like that.
+`rules` lists every embedded data-quality rule (`internal/quality/rules/*.sql`) with its severity, title
+and description (which says what to change) and the number of open findings, 0 included.
+
+Pages must not assume that every rule id they meet is in `rules`:
+
+- A finding whose rule this build does not know (for example one left by a newer release) is still
+  listed in `findings`, and `rules` gets an extra entry for it after the known rules with only its `id`
+  and `count`; `severity`, `title` and `description` are null.
+- `recentlyResolved` can name a rule that is no longer in `rules`, for instance one that was removed or
+  renamed in the last 90 days. Resolved findings are not counted in `rules`, and no extra entry is added
+  for them, so look the rule up and fall back to its id.
+- `rulesAvailable` is `false` only when no catalog is wired in, which the shipped server never does; every
+  rule then looks like the unknown case above.
 
 ### Caching and compression
 
