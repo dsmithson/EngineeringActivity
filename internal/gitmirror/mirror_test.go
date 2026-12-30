@@ -96,24 +96,28 @@ func TestInheritedRepositoryIsIgnored(t *testing.T) {
 }
 
 func TestEnvDropsOnlyRepositoryVariables(t *testing.T) {
-	for name := range repoEnv {
-		t.Setenv(name, "x")
-	}
-	t.Setenv("git_dir", "x")
-	t.Setenv("GIT_SSL_CAINFO", "ca.pem")
-	t.Setenv("GIT_CONFIG_PARAMETERS", "'a.b=c'")
-	kept := map[string]string{}
-	for _, kv := range Env() {
-		name, value, _ := strings.Cut(kv, "=")
-		kept[strings.ToUpper(name)] = value
-	}
-	for name := range repoEnv {
-		if _, ok := kept[name]; ok {
-			t.Errorf("%s was passed on", name)
-		}
-	}
-	if kept["GIT_SSL_CAINFO"] != "ca.pem" || kept["GIT_CONFIG_PARAMETERS"] != "'a.b=c'" {
-		t.Error("settings that don't select a repository must be passed on")
+	// One spelling at a time: on Windows both name the same variable, which keeps its first spelling.
+	for label, spell := range map[string]func(string) string{"upper": strings.ToUpper, "lower": strings.ToLower} {
+		t.Run(label, func(t *testing.T) {
+			for name := range repoEnv {
+				t.Setenv(spell(name), "x")
+			}
+			t.Setenv("GIT_SSL_CAINFO", "ca.pem")
+			t.Setenv("GIT_CONFIG_PARAMETERS", "'a.b=c'")
+			kept := map[string]string{}
+			for _, kv := range Env() {
+				name, value, _ := strings.Cut(kv, "=")
+				kept[strings.ToUpper(name)] = value
+			}
+			for name := range repoEnv {
+				if _, ok := kept[name]; ok {
+					t.Errorf("%s was passed on", spell(name))
+				}
+			}
+			if kept["GIT_SSL_CAINFO"] != "ca.pem" || kept["GIT_CONFIG_PARAMETERS"] != "'a.b=c'" {
+				t.Error("settings that don't select a repository must be passed on")
+			}
+		})
 	}
 }
 
