@@ -329,3 +329,57 @@ func TestRetiredRulesAndOldFindings(t *testing.T) {
 		t.Errorf("second run %+v", res)
 	}
 }
+
+// Findings of other projects must survive a run: the retired-rule update and the old-finding
+// delete are both limited to the project being run.
+func TestRunLeavesOtherProjectsAlone(t *testing.T) {
+	s := newScene(t, "MINE")
+	insert := func(proj, rule string, id int, resolvedDaysAgo any) {
+		s.exec(`INSERT INTO work_item_findings (organization, project, rule_id, work_item_id, resolved_at)
+			VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() - make_interval(days => $5::int) END)`, s.org, proj, rule, id, resolvedDaysAgo)
+	}
+	insert("YOURS", "rule-from-the-past", 1, nil)  // open, rule gone: must stay open
+	insert("YOURS", "task-without-parent", 2, 200) // old and resolved: must stay
+	insert("MINE", "rule-from-the-past", 3, nil)
+	insert("MINE", "task-without-parent", 4, 200)
+	res := s.run()
+	if res.Retired != 1 || res.Purged != 1 {
+		t.Errorf("result %+v, want one retired and one purged", res)
+	}
+	var open, kept int
+	if err := s.tx.QueryRow(s.ctx, `SELECT count(*) FROM work_item_findings WHERE organization = $1 AND project = 'YOURS' AND resolved_at IS NULL`, s.org).Scan(&open); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.tx.QueryRow(s.ctx, `SELECT count(*) FROM work_item_findings WHERE organization = $1 AND project = 'YOURS'`, s.org).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if open != 1 || kept != 2 {
+		t.Errorf("another project's findings: %d open and %d kept, want 1 and 2", open, kept)
+	}
+	// Same project name in another organization.
+	if err := s.tx.QueryRow(s.ctx, `SELECT count(*) FROM work_item_findings WHERE organization = $1 AND project = 'MINE'`, s.org).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 1 {
+		t.Errorf("this project has %d findings left, want only the recently resolved one", kept)
+	}
+}
+
+// A reopened finding is the only change in this run, and it must still count as one.
+func TestReopenAloneIsAChange(t *testing.T) {
+	s := newScene(t, "REOPEN")
+	s.item(1, "Task", "New", nil, "")
+	s.run()
+	s.exec(`UPDATE work_item_snapshot SET state = 'Closed' WHERE organization = $1 AND project = $2`, s.org, s.proj)
+	s.run()
+	s.exec(`UPDATE work_item_snapshot SET state = 'New' WHERE organization = $1 AND project = $2`, s.org, s.proj)
+	res := s.run()
+	for _, c := range res.Rules {
+		if c.RuleID == "task-without-parent" && (c.Reopened != 1 || c.New+c.Resolved+c.DetailChanged != 0) {
+			t.Fatalf("counts %+v: this test needs a run where only a reopen happens", c)
+		}
+	}
+	if res.Retired != 0 || !res.Changed {
+		t.Errorf("a reopen alone: Changed = %v, want true (%+v)", res.Changed, res)
+	}
+}

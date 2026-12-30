@@ -46,6 +46,11 @@ func testTx(t *testing.T) (context.Context, pgx.Tx) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	// A rule that goes wrong must end in an error, not keep running in PostgreSQL and block
+	// the next test run (this happened once with a dropped filter). Generous for 10,000 items.
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '30s'`); err != nil {
+		t.Fatal(err)
+	}
 	return ctx, tx
 }
 
