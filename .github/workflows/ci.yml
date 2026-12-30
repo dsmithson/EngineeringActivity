@@ -83,6 +83,22 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://activity:ci@127.0.0.1:5432/activity?sslmode=disable
         run: go test -count=1 ./internal/collector/... ./internal/store/...
+      # The quality rule tests need the board fixtures (dev-seed), which the database above must
+      # not have, and the collector tests truncate the snapshot tables. So they get their own database.
+      - name: Create a second database with the dev-seed fixtures
+        run: |
+          PGPASSWORD=ci psql -h 127.0.0.1 -U activity -d activity -v ON_ERROR_STOP=1 -c 'CREATE DATABASE quality'
+          docker run --rm --network host -v "$PWD/db/changelog:/liquibase/changelog:ro" \
+            -e LIQUIBASE_COMMAND_URL=jdbc:postgresql://127.0.0.1:5432/quality \
+            -e LIQUIBASE_COMMAND_USERNAME=activity -e LIQUIBASE_COMMAND_PASSWORD=ci \
+            -e LIQUIBASE_COMMAND_CHANGELOG_FILE=db.changelog-master.xml \
+            -e LIQUIBASE_SEARCH_PATH=/liquibase/changelog \
+            -e LIQUIBASE_COMMAND_CONTEXT_FILTER=dev-seed -e LIQUIBASE_ANALYTICS_ENABLED=false \
+            liquibase:4.33.0 update
+      - name: Data quality rule tests
+        env:
+          TEST_DATABASE_URL: postgres://activity:ci@127.0.0.1:5432/quality?sslmode=disable
+        run: go test -count=1 ./internal/quality/...
 
   acceptance:
     name: Compose acceptance + Playwright
