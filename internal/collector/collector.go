@@ -84,13 +84,12 @@ type Request struct {
 	Mode    string
 	From    time.Time
 	To      time.Time
-	Sources map[string]bool // empty means all
+	Sources map[string]bool // empty means the activity sources
 }
 
 func (r Request) wants(source string) bool {
 	if len(r.Sources) == 0 {
-		// The snapshot is current state, so re-collecting a past window has no meaning for it.
-		return source != SourceWorkItems || r.Mode != ModeWindow
+		return source != SourceWorkItems // the snapshot has its own job and must be named
 	}
 	return r.Sources[source]
 }

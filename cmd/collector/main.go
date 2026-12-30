@@ -124,7 +124,7 @@ func run(args []string, log *slog.Logger) error {
 	to := fs.String("to", "", "end (exclusive) for window mode")
 	months := fs.Int("months", 0, "backfill shortcut: start this many months before now")
 	days := fs.Int("days", 0, "backfill shortcut: start this many days before now")
-	sources := fs.String("sources", "", "comma-separated subset of commits,pull_requests,tasks,work_items (default all)")
+	sources := fs.String("sources", "", "comma-separated list of sources: commits, pull_requests, tasks (these three by default) and work_items (only when named)")
 	allowFixture := fs.Bool("allow-fixture-db", false, "permit writing live data into a database containing development fixtures")
 	deadline := fs.Duration("deadline", 0, "maximum run time (default 50m scheduled, 12h backfill)")
 	if err := fs.Parse(args); err != nil {
@@ -187,7 +187,7 @@ func run(args []string, log *slog.Logger) error {
 	if cfg.Organization == "" || cfg.Project == "" {
 		return errors.New("AZURE_DEVOPS_ORG and AZURE_DEVOPS_PROJECT are required")
 	}
-	if len(cfg.BoardWorkItemTypes) == 0 {
+	if req.Sources[collector.SourceWorkItems] && len(cfg.BoardWorkItemTypes) == 0 {
 		return errors.New("BOARD_WORK_ITEM_TYPES must not be empty")
 	}
 	// A snapshot-only run reads no repositories.

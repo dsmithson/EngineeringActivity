@@ -101,7 +101,8 @@ func TestRunValidationBeforeConnecting(t *testing.T) {
 		{"missing organization", nil, map[string]string{"AZURE_DEVOPS_ORG": ""}, "AZURE_DEVOPS_ORG and AZURE_DEVOPS_PROJECT are required"},
 		{"missing repositories", nil, map[string]string{"AZURE_DEVOPS_REPOSITORIES": ""}, "repositories, work item types"},
 		{"no repositories needed for the snapshot", []string{"--sources", "work_items"}, map[string]string{"AZURE_DEVOPS_REPOSITORIES": ""}, "connect to PostgreSQL"},
-		{"empty board types", nil, map[string]string{"BOARD_WORK_ITEM_TYPES": ","}, "BOARD_WORK_ITEM_TYPES"},
+		{"board types ignored by the activity job", nil, map[string]string{"BOARD_WORK_ITEM_TYPES": ","}, "connect to PostgreSQL"},
+		{"empty board types", []string{"--sources", "work_items"}, map[string]string{"BOARD_WORK_ITEM_TYPES": ","}, "BOARD_WORK_ITEM_TYPES"},
 		{"unexpected argument", []string{"go"}, nil, "unexpected argument"},
 	}
 	for _, tc := range cases {

@@ -657,8 +657,10 @@ func TestSnapshotRequestAndWindow(t *testing.T) {
 			t.Errorf("%s: %+v %v", name, w, err)
 		}
 	}
-	if (Request{Mode: ModeWindow}).wants(SourceWorkItems) || !(Request{Mode: ModeBackfill}).wants(SourceWorkItems) {
-		t.Error("the snapshot belongs to every default run except window mode")
+	for _, mode := range []string{ModeScheduled, ModeReconcile, ModeBackfill, ModeWindow} {
+		if r := (Request{Mode: mode}); r.wants(SourceWorkItems) || !r.wants(SourceTasks) || r.Job() != JobActivity {
+			t.Errorf("%s without named sources must collect activity only", mode)
+		}
 	}
 	c := &Collector{Log: slog.New(slog.NewJSONHandler(io.Discard, nil))}
 	if err := c.Run(context.Background(), Request{Mode: ModeWindow, Sources: snapshotOnly.Sources}); Classify(err) != "config" {

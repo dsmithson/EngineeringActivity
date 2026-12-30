@@ -181,9 +181,9 @@ Both databases must be at the same changelog version: run the same image tag loc
   then `GET /metrics`. Collector values come from summaries persisted in PostgreSQL, so they
   survive the batch Pod exiting.
 
-The work item snapshot (`work_items`) is collected by every scheduled run, and can also run alone
-with `--sources work_items`. Only one run refreshes it at a time; another records the outcome
-`skipped` and does not fail. `activity_collection_runs_total` and `activity_collection_last_run_*`
+The work item snapshot is collected only by runs that name it: `--sources work_items`. Without
+`--sources`, a run collects commits, pull requests and tasks. Only one run refreshes the snapshot
+at a time; another records the outcome `skipped` and does not fail. `activity_collection_runs_total` and `activity_collection_last_run_*`
 leave out snapshot-only runs, which appear under `source="work_items"` in the per-source metrics.
 
 The collector refreshes statistics on the snapshot tables, which needs their owner (the role that

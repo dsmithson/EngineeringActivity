@@ -182,7 +182,7 @@ func TestCollectorEndToEnd(t *testing.T) {
 	var logs bytes.Buffer
 	mirrorDir := t.TempDir()
 	c := &Collector{
-		Config: Config{Organization: "org", Project: "proj", Repositories: []string{"Widgets"}, WorkItemTypes: []string{"Task"}, BoardWorkItemTypes: boardTypes,
+		Config: Config{Organization: "org", Project: "proj", Repositories: []string{"Widgets"}, WorkItemTypes: []string{"Task"},
 			CompletionStates: facts.ParseCompletionStates("ready for qa test build,ready to test,closed"),
 			Overlap:          2 * time.Hour, Bootstrap: 7 * 24 * time.Hour, ReconcileEvery: 24 * time.Hour, ReconcileWindow: 7 * 24 * time.Hour, Concurrency: 2},
 		ADO: fake, Store: db, Counters: &ado.Counters{},
@@ -424,7 +424,7 @@ func TestCollectorEndToEnd(t *testing.T) {
 
 	snap, err := db.Metrics(ctx)
 	// Two partial runs: the failing task source, and the repository lookup failure.
-	if err != nil || len(snap.Sources) != 4 || snap.Runs["success"] < 3 || snap.Runs["partial"] != 2 {
+	if err != nil || len(snap.Sources) != 3 || snap.Runs["success"] < 3 || snap.Runs["partial"] != 2 {
 		t.Fatalf("metrics %+v %v", snap, err)
 	}
 
