@@ -49,6 +49,8 @@ services:
       # Acceptable only because ports are published on host loopback. Use
       # DASHBOARD_USERNAME/DASHBOARD_PASSWORD (and HTTPS ingress) anywhere shared.
       ALLOW_UNAUTHENTICATED: "true"
+      # Keep the same value for the collector below.
+      BOARD_TIME_ZONE: ${BOARD_TIME_ZONE:-}
       # Header/footer text and link; see README "Configuration".
       BRAND_ORGANIZATION: ${BRAND_ORGANIZATION:-}
       BRAND_TEAM: ${BRAND_TEAM:-}
@@ -67,6 +69,7 @@ services:
       target: collector
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-activity}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-activity}?sslmode=disable
+      BOARD_TIME_ZONE: ${BOARD_TIME_ZONE:-}
       AZURE_DEVOPS_ORG: ${AZURE_DEVOPS_ORG:-}
       AZURE_DEVOPS_PROJECT: ${AZURE_DEVOPS_PROJECT:-}
       AZURE_DEVOPS_REPOSITORIES: ${AZURE_DEVOPS_REPOSITORIES:-}

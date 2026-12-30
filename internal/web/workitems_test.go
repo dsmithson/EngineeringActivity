@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dsmithson/EngineeringActivity/internal/quality"
 	"github.com/dsmithson/EngineeringActivity/internal/store"
@@ -194,6 +195,27 @@ func TestETagFollowsBuildAndLinkBase(t *testing.T) {
 	}
 	if tags["base /api/v1/work-items"] != do((&Server{DB: r, Version: "1.0.0"}).Handler(), "/api/v1/work-items").Header().Get("ETag") {
 		t.Error("same build and configuration must give the same tag")
+	}
+}
+
+func TestWorkItemsUseTheBoardTimeZone(t *testing.T) {
+	zone := time.FixedZone("Example/Zone", -7*3600)
+	r := &fakeReader{tag: "1", items: store.EmptyWorkItems(fixedNow)}
+	s := newServer(r)
+	s.BoardTimeZone = zone
+	do(s.Handler(), "/api/v1/work-items")
+	if len(r.options) != 2 {
+		t.Fatalf("%d reads, want the tag and the items", len(r.options))
+	}
+	for _, o := range r.options {
+		if o.TimeZone != zone || !o.Today.Equal(fixedNow) {
+			t.Errorf("read with %v in %v", o.Today, o.TimeZone)
+		}
+	}
+	// The activity page keeps its own zone.
+	do(s.Handler(), "/api/v1/activity")
+	if r.lastQuery.TimeZone != "UTC" {
+		t.Errorf("activity zone %q", r.lastQuery.TimeZone)
 	}
 }
 

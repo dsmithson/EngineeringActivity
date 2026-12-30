@@ -37,6 +37,11 @@ func TestRulesMetadata(t *testing.T) {
 		if !strings.Contains(r.SQL, "$1") || !strings.Contains(r.SQL, "$2") {
 			t.Errorf("%s: query must use the organization and project parameters", r.ID)
 		}
+		for _, clock := range []string{"now()", "current_date", "current_timestamp", "localtimestamp"} {
+			if strings.Contains(strings.ToLower(r.SQL), clock) {
+				t.Errorf("%s: uses %s; take the board's date from $3 instead", r.ID, clock)
+			}
+		}
 	}
 	for _, id := range wantRuleIDs {
 		if _, ok := got[id]; !ok {

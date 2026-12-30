@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dsmithson/EngineeringActivity/internal/ado"
+	"github.com/dsmithson/EngineeringActivity/internal/boardtime"
 	"github.com/dsmithson/EngineeringActivity/internal/collector"
 	"github.com/dsmithson/EngineeringActivity/internal/facts"
 	"github.com/dsmithson/EngineeringActivity/internal/gitmirror"
@@ -117,6 +118,41 @@ func tokens() (ado.TokenSource, error) {
 	return nil, errors.New("Azure DevOps credentials required: set AZURE_DEVOPS_PAT (cluster), or AZURE_DEVOPS_TOKEN_COMMAND / AZURE_DEVOPS_BEARER_TOKEN (local Entra token)")
 }
 
+// loadConfig reads the collector settings from the environment.
+func loadConfig() (collector.Config, error) {
+	cfg := collector.Config{
+		Organization:       os.Getenv("AZURE_DEVOPS_ORG"),
+		Project:            os.Getenv("AZURE_DEVOPS_PROJECT"),
+		Repositories:       list(env("AZURE_DEVOPS_REPOSITORIES", os.Getenv("AZURE_DEVOPS_REPOSITORY"))),
+		WorkItemTypes:      list(env("WORK_ITEM_TYPES", "Task")),
+		BoardWorkItemTypes: list(env("BOARD_WORK_ITEM_TYPES", defaultBoardTypes)),
+		CompletionStates:   facts.ParseCompletionStates(env("COMPLETION_STATES", defaultCompletionStates)),
+	}
+	var err error
+	if cfg.Overlap, err = envDuration("SYNC_OVERLAP", 2*time.Hour); err != nil {
+		return cfg, err
+	}
+	if cfg.Bootstrap, err = envDuration("SYNC_BOOTSTRAP", 7*24*time.Hour); err != nil {
+		return cfg, err
+	}
+	if cfg.ReconcileEvery, err = envDuration("RECONCILE_EVERY", 24*time.Hour); err != nil {
+		return cfg, err
+	}
+	if cfg.ReconcileWindow, err = envDuration("RECONCILE_WINDOW", 7*24*time.Hour); err != nil {
+		return cfg, err
+	}
+	if cfg.Concurrency, err = strconv.Atoi(env("COLLECTOR_CONCURRENCY", "4")); err != nil || cfg.Concurrency < 1 || cfg.Concurrency > 16 {
+		return cfg, errors.New("COLLECTOR_CONCURRENCY must be 1-16")
+	}
+	if cfg.MaxGonePercent, err = strconv.Atoi(env("BOARD_MAX_GONE_PERCENT", "20")); err != nil || cfg.MaxGonePercent < 0 || cfg.MaxGonePercent > 100 {
+		return cfg, errors.New("BOARD_MAX_GONE_PERCENT must be 0-100")
+	}
+	if cfg.BoardTimeZone, err = boardtime.FromEnv(); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
 func run(args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("collector", flag.ContinueOnError)
 	mode := fs.String("mode", collector.ModeScheduled, "scheduled | reconcile | backfill | window")
@@ -163,34 +199,11 @@ func run(args []string, log *slog.Logger) error {
 		return errors.New("--confirm-mass-deletion needs --sources work_items")
 	}
 
-	org := os.Getenv("AZURE_DEVOPS_ORG")
-	cfg := collector.Config{
-		Organization:       org,
-		Project:            os.Getenv("AZURE_DEVOPS_PROJECT"),
-		Repositories:       list(env("AZURE_DEVOPS_REPOSITORIES", os.Getenv("AZURE_DEVOPS_REPOSITORY"))),
-		WorkItemTypes:      list(env("WORK_ITEM_TYPES", "Task")),
-		BoardWorkItemTypes: list(env("BOARD_WORK_ITEM_TYPES", defaultBoardTypes)),
-		CompletionStates:   facts.ParseCompletionStates(env("COMPLETION_STATES", defaultCompletionStates)),
-		AllowFixtureDB:     *allowFixture,
-	}
-	if cfg.Overlap, err = envDuration("SYNC_OVERLAP", 2*time.Hour); err != nil {
+	cfg, err := loadConfig()
+	if err != nil {
 		return err
 	}
-	if cfg.Bootstrap, err = envDuration("SYNC_BOOTSTRAP", 7*24*time.Hour); err != nil {
-		return err
-	}
-	if cfg.ReconcileEvery, err = envDuration("RECONCILE_EVERY", 24*time.Hour); err != nil {
-		return err
-	}
-	if cfg.ReconcileWindow, err = envDuration("RECONCILE_WINDOW", 7*24*time.Hour); err != nil {
-		return err
-	}
-	if cfg.Concurrency, err = strconv.Atoi(env("COLLECTOR_CONCURRENCY", "4")); err != nil || cfg.Concurrency < 1 || cfg.Concurrency > 16 {
-		return errors.New("COLLECTOR_CONCURRENCY must be 1-16")
-	}
-	if cfg.MaxGonePercent, err = strconv.Atoi(env("BOARD_MAX_GONE_PERCENT", "20")); err != nil || cfg.MaxGonePercent < 0 || cfg.MaxGonePercent > 100 {
-		return errors.New("BOARD_MAX_GONE_PERCENT must be 0-100")
-	}
+	cfg.AllowFixtureDB = *allowFixture
 	if cfg.Organization == "" || cfg.Project == "" {
 		return errors.New("AZURE_DEVOPS_ORG and AZURE_DEVOPS_PROJECT are required")
 	}
@@ -227,9 +240,9 @@ func run(args []string, log *slog.Logger) error {
 	}
 	defer db.Close()
 
-	orgURL := env("AZURE_DEVOPS_URL", "https://dev.azure.com/"+url.PathEscape(org))
+	orgURL := env("AZURE_DEVOPS_URL", "https://dev.azure.com/"+url.PathEscape(cfg.Organization))
 	counters := &ado.Counters{}
-	client := ado.New(orgURL, org, cfg.Project, ado.NewHTTPClient(tok, counters, 90*time.Second))
+	client := ado.New(orgURL, cfg.Organization, cfg.Project, ado.NewHTTPClient(tok, counters, 90*time.Second))
 	mirrorDir := env("GIT_MIRROR_DIR", filepath.Join("data", "mirrors"))
 	c := &collector.Collector{
 		Config:   cfg,

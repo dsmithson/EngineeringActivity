@@ -54,7 +54,7 @@ func (s *scene) item(id int, typ, state string, parent any, tags string, iter ..
 
 func (s *scene) run() Result {
 	s.t.Helper()
-	res, err := Run(s.ctx, s.tx, s.org, s.proj)
+	res, err := runNow(s.ctx, s.tx, s.org, s.proj)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -209,6 +209,27 @@ func TestCurrentIterationPrefersTheSprint(t *testing.T) {
 	}
 	s.run()
 	s.expect("no-release-current-iteration", 3, 4)
+}
+
+// The rule follows the date it is given, not the database clock or the session's time zone.
+func TestCurrentIterationUsesTheGivenDate(t *testing.T) {
+	s := newScene(t, "GIVENDATE")
+	s.exec(`SET LOCAL timezone = 'Pacific/Kiritimati'`) // UTC+14
+	s.exec(`INSERT INTO iterations (organization, project, path, name, depth, start_date, finish_date) VALUES
+		($1, $2, $2 || '\Sprint 1', 'Sprint 1', 1, '2026-03-02', '2026-03-15'),
+		($1, $2, $2 || '\Sprint 2', 'Sprint 2', 1, '2026-03-16', '2026-03-29')`, s.org, s.proj)
+	s.item(99, "Epic", "Active", nil, "release:3.2.0")
+	s.item(1, "User Story", "Active", nil, "", "Sprint 1")
+	s.item(2, "User Story", "Active", nil, "", "Sprint 2")
+	for _, c := range []struct {
+		today string
+		want  []int
+	}{{"2026-03-01", nil}, {"2026-03-02", []int{1}}, {"2026-03-15", []int{1}}, {"2026-03-16", []int{2}}, {"2026-03-30", nil}} {
+		if _, err := Run(s.ctx, s.tx, s.org, s.proj, c.today); err != nil {
+			t.Fatal(err)
+		}
+		s.expect("no-release-current-iteration", c.want...)
+	}
 }
 
 func TestVersionTags(t *testing.T) {

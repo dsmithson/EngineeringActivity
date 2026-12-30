@@ -74,6 +74,12 @@ azureDevOps:
     - ready to test
     - closed
 
+board:
+  # IANA time zone that decides what "today" is, and so the current sprint, on the work item
+  # pages. Used by both the web server and the collector. Not the CronJob schedule's zone,
+  # which is collector.timeZone.
+  timeZone: UTC
+
 migrations:
   # Liquibase context filter. Must exclude development seed changesets (@dev-seed);
   # "live" matches no seed changeset. Never set dev-seed in a cluster.

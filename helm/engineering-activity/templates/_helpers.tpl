@@ -56,6 +56,12 @@ URL-safe (for example hex) because it is interpolated into DATABASE_URL. */}}
   value: {{ printf "postgres://%s:$(DATABASE_PASSWORD)@%s:%v/%s?sslmode=%s" .Values.database.user (include "activity.dbHost" .) .Values.database.port .Values.database.name .Values.database.sslmode | quote }}
 {{- end -}}
 
+{{/* Settings the web server and every collector Pod must agree on. */}}
+{{- define "activity.boardEnv" -}}
+- name: BOARD_TIME_ZONE
+  value: {{ .Values.board.timeZone | quote }}
+{{- end -}}
+
 {{- define "activity.liquibaseEnv" -}}
 - name: LIQUIBASE_COMMAND_URL
   value: {{ printf "jdbc:postgresql://%s:%v/%s?sslmode=%s" (include "activity.dbHost" .) .Values.database.port .Values.database.name .Values.database.sslmode | quote }}
@@ -139,6 +145,7 @@ containers:
       {{- toYaml .args | nindent 6 }}
     env:
       {{- include "activity.dbEnv" $root | nindent 6 }}
+      {{- include "activity.boardEnv" $root | nindent 6 }}
       - name: AZURE_DEVOPS_PAT
         valueFrom:
           secretKeyRef:

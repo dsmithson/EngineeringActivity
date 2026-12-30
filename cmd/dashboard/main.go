@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dsmithson/EngineeringActivity/internal/boardtime"
 	"github.com/dsmithson/EngineeringActivity/internal/store"
 	"github.com/dsmithson/EngineeringActivity/internal/web"
 	"log/slog"
@@ -50,9 +51,13 @@ func run() error {
 		return fmt.Errorf("usage: dashboard [serve|healthcheck]")
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "web")
+	demo := os.Getenv("DEMO_MODE") == "true"
+	app, err := newServer(demo, log)
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	demo := os.Getenv("DEMO_MODE") == "true"
 	var db *store.Store
 	if !demo {
 		url := os.Getenv("DATABASE_URL")
@@ -66,7 +71,7 @@ func run() error {
 		}
 		defer db.Close()
 	}
-	user, password := os.Getenv("DASHBOARD_USERNAME"), os.Getenv("DASHBOARD_PASSWORD")
+	user, password := app.Username, app.Password
 	allowAnonymous := os.Getenv("ALLOW_UNAUTHENTICATED") == "true" || os.Getenv("ALLOW_UNAUTHENTICATED_DEMO") == "true"
 	if !demo && (user == "" || password == "") && !allowAnonymous {
 		return fmt.Errorf("live mode requires DASHBOARD_USERNAME and DASHBOARD_PASSWORD (or ALLOW_UNAUTHENTICATED=true behind trusted ingress/loopback); terminate HTTPS at ingress")
@@ -78,21 +83,6 @@ func run() error {
 	if err := validateDemoBind(addr, demo, user, allowAnonymous); err != nil {
 		return err
 	}
-	adoURL := os.Getenv("AZURE_DEVOPS_URL")
-	if adoURL == "" && os.Getenv("AZURE_DEVOPS_ORG") != "" {
-		adoURL = "https://dev.azure.com/" + url.PathEscape(os.Getenv("AZURE_DEVOPS_ORG"))
-	}
-	rules, err := web.QualityCatalog()
-	if err != nil {
-		return fmt.Errorf("load data quality rules: %w", err)
-	}
-	app := &web.Server{Demo: demo, AzureDevOpsURL: adoURL, Rules: rules, Username: user, Password: password, Log: log, Version: version, Branding: web.Branding{
-		Organization: os.Getenv("BRAND_ORGANIZATION"),
-		Team:         os.Getenv("BRAND_TEAM"),
-		Scope:        os.Getenv("BRAND_SCOPE"),
-		LinkLabel:    os.Getenv("BRAND_LINK_LABEL"),
-		LinkURL:      os.Getenv("BRAND_LINK_URL"),
-	}}
 	if db != nil {
 		app.DB = db
 	}
@@ -108,8 +98,31 @@ func run() error {
 		}()
 		log.Info("metrics listening", "addr", metricsAddr)
 	}
-	log.Info("dashboard listening", "addr", addr, "demo", demo, "version", version)
+	log.Info("dashboard listening", "addr", addr, "demo", demo, "version", version, "board_time_zone", app.BoardTimeZone.String())
 	return serve(ctx, server)
+}
+
+// newServer builds the web server from the environment, without its database.
+func newServer(demo bool, log *slog.Logger) (*web.Server, error) {
+	boardZone, err := boardtime.FromEnv()
+	if err != nil {
+		return nil, err
+	}
+	adoURL := os.Getenv("AZURE_DEVOPS_URL")
+	if adoURL == "" && os.Getenv("AZURE_DEVOPS_ORG") != "" {
+		adoURL = "https://dev.azure.com/" + url.PathEscape(os.Getenv("AZURE_DEVOPS_ORG"))
+	}
+	rules, err := web.QualityCatalog()
+	if err != nil {
+		return nil, fmt.Errorf("load data quality rules: %w", err)
+	}
+	return &web.Server{Demo: demo, AzureDevOpsURL: adoURL, BoardTimeZone: boardZone, Rules: rules, Username: os.Getenv("DASHBOARD_USERNAME"), Password: os.Getenv("DASHBOARD_PASSWORD"), Log: log, Version: version, Branding: web.Branding{
+		Organization: os.Getenv("BRAND_ORGANIZATION"),
+		Team:         os.Getenv("BRAND_TEAM"),
+		Scope:        os.Getenv("BRAND_SCOPE"),
+		LinkLabel:    os.Getenv("BRAND_LINK_LABEL"),
+		LinkURL:      os.Getenv("BRAND_LINK_URL"),
+	}}, nil
 }
 
 func metricsMux(app *web.Server) http.Handler {

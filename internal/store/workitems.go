@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dsmithson/EngineeringActivity/internal/boardtime"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -26,10 +27,13 @@ const DefaultWorkItemLimit = 50000
 // WorkItemsOptions selects what the work item graph contains. Only Removed and gone items
 // can be left out (and the Limit cap, which is reported); nothing else is ever filtered.
 type WorkItemsOptions struct {
-	IncludeRemoved bool // state category Removed
-	IncludeGone    bool // deleted or no longer listed in the project
-	Limit          int  // 0 = DefaultWorkItemLimit
-	Today          time.Time
+	IncludeRemoved bool      // state category Removed
+	IncludeGone    bool      // deleted or no longer listed in the project
+	Limit          int       // 0 = DefaultWorkItemLimit
+	Today          time.Time // the instant that decides the current iteration; zero = now
+	// TimeZone is where Today is turned into a calendar date (nil = UTC). It must be the zone
+	// the collector passes to the quality rules, see package boardtime.
+	TimeZone *time.Location
 	// Organization and Project pick one scope. When empty, the scope with the most items wins,
 	// which is the only one in a normal installation.
 	Organization, Project string
@@ -42,12 +46,22 @@ func (o WorkItemsOptions) limit() int {
 	return DefaultWorkItemLimit
 }
 
+// today is the board's calendar date.
 func (o WorkItemsOptions) today() string {
 	t := o.Today
 	if t.IsZero() {
 		t = time.Now()
 	}
-	return t.UTC().Format("2006-01-02")
+	return boardtime.Date(t, o.TimeZone)
+}
+
+// dateKey is what the board's date and its setting contribute to the validator.
+func (o WorkItemsOptions) dateKey() string {
+	zone := "UTC"
+	if o.TimeZone != nil {
+		zone = o.TimeZone.String()
+	}
+	return o.today() + " " + zone
 }
 
 // WorkItemsData is the payload of GET /api/v1/work-items, apart from the fields the web layer
@@ -91,8 +105,10 @@ type WorkItemPerson struct {
 }
 
 type WorkItemIterations struct {
-	Current *string         `json:"current"`
-	Nodes   []IterationNode `json:"nodes"`
+	Current *string `json:"current"`
+	// CurrentIsFallback is true when no node contains today and Current is the last one started.
+	CurrentIsFallback bool            `json:"currentIsFallback"`
+	Nodes             []IterationNode `json:"nodes"`
 }
 
 type IterationNode struct {
@@ -188,9 +204,9 @@ func levelOfType(name string) string {
 
 // CurrentIteration picks the deepest node with both dates that contains today (a leaf sprint
 // beats its release node); otherwise the dated node that started most recently on or before
-// today; otherwise nil. Dates compare as ISO strings. Ties go to the later start, then the
+// today, reported as a fallback; otherwise nil. Dates compare as ISO strings. Ties go to the later start, then the
 // path, so the result never depends on row order.
-func CurrentIteration(nodes []IterationNode, today string) *string {
+func CurrentIteration(nodes []IterationNode, today string) (current *string, fallback bool) {
 	var best *IterationNode
 	better := func(a, b *IterationNode, byDepth bool) bool { // is a better than b
 		if byDepth && a.Depth != b.Depth {
@@ -211,6 +227,7 @@ func CurrentIteration(nodes []IterationNode, today string) *string {
 		}
 	}
 	if best == nil {
+		fallback = true
 		for i := range nodes {
 			n := &nodes[i]
 			if n.Start != nil && *n.Start <= today && (best == nil || better(n, best, false)) {
@@ -219,10 +236,10 @@ func CurrentIteration(nodes []IterationNode, today string) *string {
 		}
 	}
 	if best == nil {
-		return nil
+		return nil, false
 	}
 	p := best.Path
-	return &p
+	return &p, fallback
 }
 
 // buildWorkItems turns rows into the response. It is pure so the rules (indexes, distinct
@@ -330,7 +347,8 @@ func buildWorkItems(in workItemInput) WorkItemsData {
 			areaSet[*r.area] = true
 		}
 	}
-	out.Iterations = WorkItemIterations{Current: CurrentIteration(nodes, in.today), Nodes: nodes}
+	current, fallback := CurrentIteration(nodes, in.today)
+	out.Iterations = WorkItemIterations{Current: current, CurrentIsFallback: fallback, Nodes: nodes}
 	for a := range areaSet {
 		out.AreaPaths = append(out.AreaPaths, a)
 	}
@@ -500,7 +518,7 @@ const stateJoin = `LEFT JOIN work_item_type_states st ON st.organization = s.org
 
 // WorkItemsTag returns the validator for the payload WorkItems would build now. It covers
 // the collector's snapshot version and a fingerprint of every field the payload shows
-// (parent, tags, state, assignee, iteration, vocabularies), so a change that leaves the
+// (parent, tags, state, assignee, iteration, vocabularies, the board's date and time zone), so a change that leaves the
 // revision, changed date and row count alone, such as a new parent, still changes it. Only
 // the time of the last successful run is left out, so an idle collector does not
 // invalidate caches; the status endpoint carries that.
@@ -516,7 +534,7 @@ func (s *Store) WorkItemsTag(ctx context.Context, o WorkItemsOptions) (string, e
 			return err
 		}
 		if !found {
-			tag = fmt.Sprintf("%s-0-0-%s", version, shortHash("empty", o.today()))
+			tag = fmt.Sprintf("%s-0-0-%s", version, shortHash("empty", o.dateKey()))
 			return nil
 		}
 		var removed, gone int
@@ -540,7 +558,7 @@ func (s *Store) WorkItemsTag(ctx context.Context, o WorkItemsOptions) (string, e
 			return err
 		}
 		flags := fmt.Sprintf("r%t g%t l%d", o.IncludeRemoved, o.IncludeGone, o.limit())
-		tag = fmt.Sprintf("%s-%d-%d-%s", version, removed, gone, shortHash(flags, org, project, o.today(), items, tags, vocab))
+		tag = fmt.Sprintf("%s-%d-%d-%s", version, removed, gone, shortHash(flags, org, project, o.dateKey(), items, tags, vocab))
 		return nil
 	})
 	return tag, err

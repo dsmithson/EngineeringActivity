@@ -33,6 +33,9 @@ azureDevOps:
   completionStates:
     - closed
 
+board:
+  timeZone: UTC   # your team's IANA zone, e.g. America/Denver; decides the current sprint
+
 postgresql:
   # Set enabled: false and fill database.host to use an existing PostgreSQL server instead.
   enabled: true

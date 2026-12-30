@@ -153,6 +153,7 @@ Details, including Argo CD notes and backups: [deployment](docs/deployment.md).
 | `WORK_ITEM_TYPES` | collector | Default `Task` |
 | `BOARD_WORK_ITEM_TYPES` | collector | Types in the work item snapshot, spelled as in Azure DevOps. Default `Epic,Feature,User Story,Bug,Task`; doesn't affect the task charts |
 | `BOARD_MAX_GONE_PERCENT` | collector | `20`; a full snapshot read that would mark a larger share of items gone fails and writes nothing |
+| `BOARD_TIME_ZONE` | web, collector | IANA time zone that decides what "today" is, and so the current sprint, on the work item pages. Default `UTC`. **Set the same value for both**; an unknown name stops startup |
 | `GIT_MIRROR_DIR` | collector | `data/mirrors` (`/data/mirrors` in the image) |
 | `SYNC_OVERLAP`, `SYNC_BOOTSTRAP`, `RECONCILE_EVERY`, `RECONCILE_WINDOW` | collector | `2h`, `168h`, `24h`, `168h` |
 | `COLLECTOR_CONCURRENCY` | collector | `4` |

@@ -3,7 +3,7 @@
 -- title: No release in the current sprint
 -- description: The item is in the current sprint, and neither it nor any of its parents has a release tag. Add a release tag.
 -- requires-key: release
--- The current iteration is the deepest dated node that contains today (UTC). Between sprints
+-- The current iteration is the deepest dated node that contains today ($3). Between sprints
 -- that is the release node, so an item counts as being in it only when it is on exactly that
 -- node, or on a node below it that has no dates of its own and no dated node in between.
 -- Items in other sprints, finished or planned, are never flagged.
@@ -12,8 +12,8 @@ dated AS (
     SELECT i.path, i.depth
     FROM iterations i
     WHERE i.organization = $1 AND i.project = $2
-      AND i.start_date <= (now() AT TIME ZONE 'UTC')::date
-      AND i.finish_date >= (now() AT TIME ZONE 'UTC')::date
+      AND i.start_date <= $3::date
+      AND i.finish_date >= $3::date
 ),
 cur AS (
     SELECT path FROM dated WHERE depth = (SELECT max(depth) FROM dated)

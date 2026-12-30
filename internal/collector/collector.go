@@ -60,6 +60,8 @@ type Config struct {
 	Concurrency        int
 	// MaxGonePercent is the share of live snapshot items one full read may mark gone.
 	MaxGonePercent int
+	// BoardTimeZone decides what today is for the data-quality rules (nil = UTC).
+	BoardTimeZone  *time.Location
 	AllowFixtureDB bool
 }
 
@@ -81,7 +83,7 @@ type Collector struct {
 	Now      func() time.Time
 	// Quality evaluates the data-quality rules after each snapshot read (see
 	// store.FinishSnapshot); nil means quality.Run.
-	Quality func(ctx context.Context, tx pgx.Tx, organization, project string) (quality.Result, error)
+	Quality func(ctx context.Context, tx pgx.Tx, organization, project, today string) (quality.Result, error)
 }
 
 type Request struct {

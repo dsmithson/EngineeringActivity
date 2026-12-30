@@ -51,6 +51,9 @@ type Server struct {
 	// AzureDevOpsURL is the organization URL (https://dev.azure.com/<org>) used to build card
 	// links. Empty disables links.
 	AzureDevOpsURL string
+	// BoardTimeZone decides the current iteration on the work item pages (nil = UTC). It does
+	// not affect the activity page, where each viewer picks a zone.
+	BoardTimeZone *time.Location
 	// Rules supplies data-quality rule metadata; nil until the quality engine is wired in.
 	Rules RuleCatalog
 }

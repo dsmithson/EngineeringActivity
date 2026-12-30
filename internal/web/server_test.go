@@ -61,6 +61,7 @@ type fakeReader struct {
 	tag        string
 	itemsErr   error
 	itemReads  int
+	options    []store.WorkItemsOptions // of WorkItemsTag and WorkItems
 }
 
 func (f *fakeReader) Ping(context.Context) error { return f.err }
@@ -384,14 +385,16 @@ func TestCollectedRangeIgnoresWorkItemsSource(t *testing.T) {
 	}
 }
 
-func (f *fakeReader) WorkItems(context.Context, store.WorkItemsOptions) (store.WorkItemsData, error) {
+func (f *fakeReader) WorkItems(_ context.Context, o store.WorkItemsOptions) (store.WorkItemsData, error) {
+	f.options = append(f.options, o)
 	f.itemReads++
 	if f.itemsErr != nil {
 		return store.WorkItemsData{}, f.itemsErr
 	}
 	return f.items, nil
 }
-func (f *fakeReader) WorkItemsTag(context.Context, store.WorkItemsOptions) (string, error) {
+func (f *fakeReader) WorkItemsTag(_ context.Context, o store.WorkItemsOptions) (string, error) {
+	f.options = append(f.options, o)
 	return f.tag, f.itemsErr
 }
 func (f *fakeReader) Quality(context.Context, store.WorkItemsOptions) (store.QualityData, error) {
