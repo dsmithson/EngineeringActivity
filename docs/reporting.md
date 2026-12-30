@@ -91,7 +91,7 @@ are kept). An item whose parent is missing from the payload has `pin: false`.
   "types": [{"name": "Feature", "level": "feature", "states": [{"name": "New", "category": "Proposed", "color": "b2b2b2"}]}],
   "levels": {"feature": ["Feature"], "story": ["User Story", "Bug"], "task": ["Task"]},
   "people": [{"id": "fixture:ada", "name": "Ada Fixture (Dev)", "isService": false}],
-  "iterations": {"current": "FIXTURE\\Release 3.2\\Sprint 7",
+  "iterations": {"current": "FIXTURE\\Release 3.2\\Sprint 7", "currentIsFallback": false,
                  "nodes": [{"path": "...", "name": "Sprint 7", "depth": 2, "start": "2026-12-24", "finish": "2027-01-06"}]},
   "areaPaths": ["FIXTURE\\Console"],
   "tagKeys": [{"key": "release", "uses": 446, "values": [{"value": "3.1.0", "count": 219}]}],
@@ -113,6 +113,12 @@ are kept). An item whose parent is missing from the payload has `pin: false`.
   The collector's `no-release-current-iteration` rule uses the same setting, so give the web server
   and the collector the same value. Findings change on the first `work_items` run after local
   midnight, a little after the API does.
+- `iterations.currentIsFallback` is `true` when no node contains today, for example on a weekend
+  between sprints, and `current` is the one that started most recently. The rule flags nothing then.
+  It is `false` when `current` contains today and when `current` is `null`.
+- A dated release node that contains today between its sprints is a real match, not a fallback. The
+  board then includes every sprint under that node, while the rule checks only items on the node
+  itself and on undated nodes below it.
 - `itemUrlBase` is built from `AZURE_DEVOPS_URL` (or `AZURE_DEVOPS_ORG`) and the snapshot's project;
   nothing else about the Azure DevOps environment is exposed.
 

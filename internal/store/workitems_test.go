@@ -33,9 +33,43 @@ func TestCurrentIteration(t *testing.T) {
 		"order does not matter":                 {[]IterationNode{n("P\\S2", 2, "2026-12-20", "2027-01-02"), n("P\\S1", 2, "2026-12-20", "2027-01-02")}, "P\\S1"},
 	}
 	for name, c := range cases {
-		got := CurrentIteration(c.nodes, today)
+		got, _ := CurrentIteration(c.nodes, today)
 		if (c.want == "") != (got == nil) || (got != nil && *got != c.want) {
 			t.Errorf("%s: got %v want %q", name, got, c.want)
+		}
+	}
+}
+
+func TestCurrentIterationFallback(t *testing.T) {
+	n := func(path string, depth int, dates ...string) IterationNode {
+		x := IterationNode{Path: path, Name: path, Depth: depth}
+		if len(dates) == 2 {
+			x.Start, x.Finish = sp(dates[0]), sp(dates[1])
+		}
+		return x
+	}
+	// Sprints end on a Friday and start on a Monday.
+	sprints := []IterationNode{n("P", 0), n(`P\R`, 1), n(`P\R\S1`, 2, "2026-11-30", "2026-12-11"), n(`P\R\S2`, 2, "2026-12-14", "2026-12-24")}
+	dated := append([]IterationNode{}, sprints...)
+	dated[1] = n(`P\R`, 1, "2026-11-30", "2026-12-24")
+	for _, c := range []struct {
+		name     string
+		nodes    []IterationNode
+		today    string
+		want     string
+		fallback bool
+	}{
+		{"inside a sprint", sprints, "2026-12-11", `P\R\S1`, false},
+		{"gap between sprints", sprints, "2026-12-12", `P\R\S1`, true},
+		{"before the first", sprints, "2026-11-29", "", false},
+		{"after the last", sprints, "2026-12-25", `P\R\S2`, true},
+		{"no dated iterations", sprints[:2], "2026-12-12", "", false},
+		{"no iterations", nil, "2026-12-12", "", false},
+		{"dated release between its sprints", dated, "2026-12-12", `P\R`, false},
+	} {
+		got, fallback := CurrentIteration(c.nodes, c.today)
+		if (c.want == "") != (got == nil) || (got != nil && *got != c.want) || fallback != c.fallback {
+			t.Errorf("%s: got %v fallback %v, want %q %v", c.name, got, fallback, c.want, c.fallback)
 		}
 	}
 }

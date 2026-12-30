@@ -326,6 +326,35 @@ func TestWorkItemsTagOnDatabase(t *testing.T) {
 	if zoned("2026-12-30T19:00:00Z", nil) != zoned("2026-12-30T19:00:00Z", time.UTC) {
 		t.Error("no zone means UTC")
 	}
+	// The fallback flag can change while the current iteration stays the same, because the date
+	// passes the sprint's end or the sprint's dates change. The tag must change each time.
+	mustExec(t, s, `UPDATE iterations SET start_date = NULL, finish_date = NULL WHERE organization = 'dbapi' AND name = 'Release'`)
+	view := func(at string) (bool, string) {
+		x := o
+		if x.Today, err = time.Parse(time.RFC3339, at); err != nil {
+			t.Fatal(err)
+		}
+		d, err := s.WorkItems(ctx, x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := d.Iterations.Current; c == nil || *c != `DBAPI\Release\Sprint 1` {
+			t.Fatalf("%s: current %v", at, c)
+		}
+		return d.Iterations.CurrentIsFallback, tag(x)
+	}
+	inside, insideTag := view("2027-01-05T12:00:00Z")
+	after, afterTag := view("2027-01-06T12:00:00Z")
+	mustExec(t, s, `UPDATE iterations SET finish_date = '2027-01-04' WHERE organization = 'dbapi' AND name = 'Sprint 1'`)
+	shortened, shortenedTag := view("2027-01-05T12:00:00Z")
+	mustExec(t, s, `UPDATE iterations SET finish_date = '2027-01-05' WHERE organization = 'dbapi' AND name = 'Sprint 1'`)
+	mustExec(t, s, `UPDATE iterations SET start_date = '2026-12-01', finish_date = '2027-01-31' WHERE organization = 'dbapi' AND name = 'Release'`)
+	if inside || !after || !shortened {
+		t.Errorf("fallback: inside %v, after %v, shortened %v", inside, after, shortened)
+	}
+	if insideTag == afterTag || insideTag == shortenedTag {
+		t.Error("the tag did not change with the fallback flag")
+	}
 	// NULL versus empty must not collide (concat_ws would have dropped the NULL).
 	mustExec(t, s, `UPDATE work_item_snapshot SET area_path = '' WHERE project = 'DBAPI' AND work_item_id = 3`)
 	if tag(o) == base {

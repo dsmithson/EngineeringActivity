@@ -105,8 +105,10 @@ type WorkItemPerson struct {
 }
 
 type WorkItemIterations struct {
-	Current *string         `json:"current"`
-	Nodes   []IterationNode `json:"nodes"`
+	Current *string `json:"current"`
+	// CurrentIsFallback is true when no node contains today and Current is the last one started.
+	CurrentIsFallback bool            `json:"currentIsFallback"`
+	Nodes             []IterationNode `json:"nodes"`
 }
 
 type IterationNode struct {
@@ -202,9 +204,9 @@ func levelOfType(name string) string {
 
 // CurrentIteration picks the deepest node with both dates that contains today (a leaf sprint
 // beats its release node); otherwise the dated node that started most recently on or before
-// today; otherwise nil. Dates compare as ISO strings. Ties go to the later start, then the
+// today, reported as a fallback; otherwise nil. Dates compare as ISO strings. Ties go to the later start, then the
 // path, so the result never depends on row order.
-func CurrentIteration(nodes []IterationNode, today string) *string {
+func CurrentIteration(nodes []IterationNode, today string) (current *string, fallback bool) {
 	var best *IterationNode
 	better := func(a, b *IterationNode, byDepth bool) bool { // is a better than b
 		if byDepth && a.Depth != b.Depth {
@@ -225,6 +227,7 @@ func CurrentIteration(nodes []IterationNode, today string) *string {
 		}
 	}
 	if best == nil {
+		fallback = true
 		for i := range nodes {
 			n := &nodes[i]
 			if n.Start != nil && *n.Start <= today && (best == nil || better(n, best, false)) {
@@ -233,10 +236,10 @@ func CurrentIteration(nodes []IterationNode, today string) *string {
 		}
 	}
 	if best == nil {
-		return nil
+		return nil, false
 	}
 	p := best.Path
-	return &p
+	return &p, fallback
 }
 
 // buildWorkItems turns rows into the response. It is pure so the rules (indexes, distinct
@@ -344,7 +347,8 @@ func buildWorkItems(in workItemInput) WorkItemsData {
 			areaSet[*r.area] = true
 		}
 	}
-	out.Iterations = WorkItemIterations{Current: CurrentIteration(nodes, in.today), Nodes: nodes}
+	current, fallback := CurrentIteration(nodes, in.today)
+	out.Iterations = WorkItemIterations{Current: current, CurrentIsFallback: fallback, Nodes: nodes}
 	for a := range areaSet {
 		out.AreaPaths = append(out.AreaPaths, a)
 	}
