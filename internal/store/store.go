@@ -79,6 +79,7 @@ func (s *Store) HasFixtureData(ctx context.Context) (bool, error) {
 	var found bool
 	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM repositories WHERE is_fixture)
 		OR EXISTS (SELECT 1 FROM work_items WHERE is_fixture)
+		OR EXISTS (SELECT 1 FROM work_item_snapshot WHERE is_fixture)
 		OR EXISTS (SELECT 1 FROM app_metadata WHERE key = 'dataset' AND value = 'fixture')`).Scan(&found)
 	return found, err
 }

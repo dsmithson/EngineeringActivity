@@ -33,7 +33,7 @@ function Assert-SQL {
     if ($actual -ne $Expected) { throw "SQL assertion failed (expected '$Expected', got '$actual'): $SQL" }
 }
 function Get-FixtureCounts {
-    Get-SQL "SELECT (SELECT count(*) FROM commits) || '/' || (SELECT count(*) FROM commit_files) || '/' || (SELECT count(*) FROM pull_requests) || '/' || (SELECT count(*) FROM task_events) || '/' || (SELECT count(*) FROM identities WHERE kind = 'fixture')"
+    Get-SQL "SELECT (SELECT count(*) FROM commits) || '/' || (SELECT count(*) FROM commit_files) || '/' || (SELECT count(*) FROM pull_requests) || '/' || (SELECT count(*) FROM task_events) || '/' || (SELECT count(*) FROM identities WHERE kind = 'fixture') || '/' || (SELECT count(*) FROM work_item_snapshot) || '/' || (SELECT count(*) FROM work_item_tags) || '/' || (SELECT count(*) FROM work_item_findings)"
 }
 function Set-TestRoot {
     param([string[]]$Includes)
@@ -98,6 +98,27 @@ services:
     Assert-SQL "SELECT count(*) > 1000 FROM commits WHERE repository_id = '00000000-0000-4000-8000-00000000f1c5'" 't'
     Assert-SQL "SELECT count(DISTINCT tool) FROM rpt_commits, unnest(ai_tools) AS tool" '3'
     Assert-SQL "SELECT count(*) FROM task_events WHERE work_item_id = 399999 AND event_type = 'completed'" '2'
+    # Board fixtures: documented item count, one current sprint, and live items for every data-quality rule.
+    Assert-SQL "SELECT count(*) FROM work_item_snapshot WHERE is_fixture" '566'
+    Assert-SQL "SELECT string_agg(name, ',') FROM iterations WHERE depth = 2 AND (now() AT TIME ZONE 'UTC')::date BETWEEN start_date AND finish_date" 'Sprint 7'
+    $ruleItems = [ordered]@{
+        'hierarchy-skip' = '509024,509025'
+        'multiple-releases' = '509005,509006'
+        'no-release-current-iteration' = '509007,509008'
+        'open-child-closed-parent' = '509004'
+        'parent-out-of-scope' = '509019,509020'
+        'parent-without-release-mixed' = '509012'
+        'parent-without-release-single' = '509009'
+        'release-mismatch' = '509001,509002'
+        'tag-variant' = '509026,509027,509028'
+        'task-without-parent' = '509015,509016'
+        'version-tag-not-release' = '509022'
+    }
+    foreach ($rule in $ruleItems.Keys) {
+        Assert-SQL "SELECT string_agg(work_item_id::text, ',' ORDER BY work_item_id) FROM wi_current WHERE work_item_id IN ($($ruleItems[$rule]))" $ruleItems[$rule]
+        # The seed stores the findings itself; the rules engine never runs against fixtures.
+        Assert-SQL "SELECT string_agg(work_item_id::text, ',' ORDER BY work_item_id) FROM work_item_findings WHERE rule_id = '$rule' AND resolved_at IS NULL" $ruleItems[$rule]
+    }
     Assert-SQL "INSERT INTO app_metadata (key,value) VALUES ('acceptance-sentinel','preserved') RETURNING value" 'preserved'
     Write-Host "PASS: fresh PostgreSQL, $allChangesets changesets ($seedChangesets dev-seed), fixture seed, and healthy frontend."
 
@@ -118,7 +139,7 @@ services:
         Get-SQL "CREATE DATABASE $($case.Name)" | Out-Null
         Invoke-Compose -Arguments @('run', '--rm', '-e', "LIQUIBASE_COMMAND_URL=jdbc:postgresql://postgres:5432/$($case.Name)", '-e', "LIQUIBASE_COMMAND_CONTEXT_FILTER=$($case.Filter)", 'liquibase') | Out-Null
         Assert-SQL "SELECT count(*) FROM databasechangelog" "$schemaChangesets" -Database $case.Name
-        Assert-SQL "SELECT (SELECT count(*) FROM commits) + (SELECT count(*) FROM identities WHERE kind = 'fixture') + (SELECT count(*) FROM app_metadata WHERE key = 'dataset')" '0' -Database $case.Name
+        Assert-SQL "SELECT (SELECT count(*) FROM commits) + (SELECT count(*) FROM identities WHERE kind = 'fixture') + (SELECT count(*) FROM app_metadata WHERE key = 'dataset') + (SELECT count(*) FROM work_item_snapshot)" '0' -Database $case.Name
     }
     Write-Host "PASS: no dev-seed rows without the explicit dev-seed context (empty filter and 'live')."
 

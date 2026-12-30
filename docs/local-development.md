@@ -33,16 +33,30 @@ Useful endpoints: `/api/v1/activity` (`?user=`, `group=`, `repo=`, `bucket=hour|
 
 ## Development seed data
 
-`db/changelog/changes/004-dev-seed.sql` contains two changesets tagged `context:@dev-seed`. The `@` makes the context **explicit-only**: Liquibase 4.33 runs them only when the context filter names `dev-seed`. With no filter, or with `live`, they are skipped (verified by `scripts/test-compose.ps1` on fresh databases).
+Sample data lives in three files in `db/changelog/changes/`: `004-dev-seed.sql` (activity), `006b-board-seed.sql` (work items for the board pages) and `003b-board-seed-reset.sql`. All their changesets are tagged `context:@dev-seed`. The `@` makes the context **explicit-only**: Liquibase 4.33 runs them only when the context filter names `dev-seed`. With no filter, or with `live`, they are skipped (verified by `scripts/test-compose.ps1` on fresh databases).
 
 - `004-dev-seed-function` creates `dev_seed_refresh()`.
 - `004-dev-seed-refresh` is `runAlways`: every `liquibase update` with `dev-seed` deletes **only fixture-owned rows** and regenerates them relative to the current UTC hour, so the rolling seven-day dashboard never goes empty. Re-running produces identical row counts.
+- `006b-board-seed-function` and `006b-board-seed-refresh` do the same for the work item snapshot, with sprint dates relative to the current UTC day.
+- `003b-board-seed-reset` (`runAlways`) clears the snapshot fixtures before `004` recreates the people they are assigned to.
 
-Fixture ownership: repository `00000000-0000-4000-8000-00000000f1c5` (`FixtureRepo`, `is_fixture`), work items in organization `fixture` / project `FIXTURE`, identities `fixture:*` (kind `fixture`), aliases with source `fixture`, checkpoints scoped to those, collection run `00000000-0000-4000-8000-0000000f1c50`, and `app_metadata('dataset','fixture')`. Groups `fpga` and `software` are created if missing but never deleted. Live rows are never modified.
+Fixture ownership: repository `00000000-0000-4000-8000-00000000f1c5` (`FixtureRepo`, `is_fixture`), work items, snapshot items, iterations, states and findings in organization `fixture` / project `FIXTURE`, identities `fixture:*` (kind `fixture`), aliases with source `fixture`, checkpoints scoped to those, collection run `00000000-0000-4000-8000-0000000f1c50`, and `app_metadata('dataset','fixture')`. Groups `fpga` and `software` are created if missing but never deleted. Live rows are never modified.
 
 Contents: four people (two in `fpga`, two in `software`) plus an unmapped Git author (`Eve Contractor (Git)`) and unassigned tasks; hourly activity for the last 168 hours with nights, weekends and empty hours; merges, binary (`partial_binary`) and `unavailable` statistics; Claude/Copilot/Codex co-author trailers; per-file rows across `hdl`, `fpga_project`, `software`, `docs`, `generated_vendor`, `binary_asset`; completed PRs (one with unavailable statistics); a task reassigned and reopened (`399999`: created by Ada, completed by Ben, reopened and completed again by Ada); and ~24 months of daily history in which the FPGA group's commit volume and AI-marker share rise, for exercising long-range reports offline.
 
+Board contents: 566 work items for an invented product across three releases, with `Sprint 7` always containing today, two more people (`fixture:faye`, `fixture:gus`), and items that break each data-quality rule. The header of `006b-board-seed.sql` lists those items by rule.
+
 To refresh fixtures on a running stack, rerun the migration (see below). The collector refuses to write into a database containing fixtures (`--allow-fixture-db` overrides; don't).
+
+### Switching to a branch without the board fixtures
+
+A branch from before `006` doesn't have `003b`, so on a database seeded by a newer branch its refresh fails with a foreign key error on `work_item_snapshot`. Before switching, remove the board fixtures:
+
+```powershell
+"DELETE FROM work_item_snapshot WHERE organization = 'fixture';" | docker compose exec -T postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB'
+```
+
+Updating from the newer branch again restores them.
 
 ## Local live data
 
@@ -95,4 +109,4 @@ The idle lock is `databasechangeloglock.locked = false`. `docker compose config 
 ./scripts/test-compose.ps1 -BrowserTests
 ```
 
-Uses a generated project, environment, temporary changelog copy, and disposable volume. It validates: fresh migrate + seed (changeset counts derived from the changelog), restart persistence, reseed idempotency, **no seed with an empty filter or `live`**, an additional changeset, a failing migration blocking web, the database-backed API (contributor filter and a 24-month monthly `fpga` group query), `/metrics` (`activity_exporter_up 1` and fixture watermarks), the collector container refusing the fixture database, and the Playwright suite against the seeded stack. Only the test-owned stack/volume is removed.
+Uses a generated project, environment, temporary changelog copy, and disposable volume. It validates: fresh migrate + seed (changeset counts derived from the changelog), restart persistence, reseed idempotency, the board fixtures (item count and the items for each data-quality rule), **no seed with an empty filter or `live`**, an additional changeset, a failing migration blocking web, the database-backed API (contributor filter and a 24-month monthly `fpga` group query), `/metrics` (`activity_exporter_up 1` and fixture watermarks), the collector container refusing the fixture database, and the Playwright suite against the seeded stack. Only the test-owned stack/volume is removed.

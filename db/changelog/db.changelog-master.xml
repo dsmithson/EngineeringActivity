@@ -7,6 +7,9 @@
     <include file="changes/002-core-facts.sql" relativeToChangelogFile="true"/>
     <include file="changes/002b-identity-merges.sql" relativeToChangelogFile="true"/>
     <include file="changes/003-reporting-views.sql" relativeToChangelogFile="true"/>
+    <include file="changes/003b-board-seed-reset.sql" relativeToChangelogFile="true"/>
     <include file="changes/004-dev-seed.sql" relativeToChangelogFile="true"/>
     <include file="changes/005-work-areas.sql" relativeToChangelogFile="true"/>
+    <include file="changes/006-work-item-snapshot.sql" relativeToChangelogFile="true"/>
+    <include file="changes/006b-board-seed.sql" relativeToChangelogFile="true"/>
 </databaseChangeLog>
