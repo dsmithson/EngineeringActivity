@@ -75,7 +75,7 @@ func TestRunValidationBeforeConnecting(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	base := func(t *testing.T) {
 		clearCreds(t)
-		for _, k := range []string{"SYNC_OVERLAP", "SYNC_BOOTSTRAP", "RECONCILE_EVERY", "RECONCILE_WINDOW", "COLLECTOR_CONCURRENCY", "COMPLETION_STATES", "WORK_ITEM_TYPES", "AZURE_DEVOPS_REPOSITORIES", "AZURE_DEVOPS_REPOSITORY"} {
+		for _, k := range []string{"SYNC_OVERLAP", "SYNC_BOOTSTRAP", "RECONCILE_EVERY", "RECONCILE_WINDOW", "COLLECTOR_CONCURRENCY", "COMPLETION_STATES", "WORK_ITEM_TYPES", "BOARD_WORK_ITEM_TYPES", "BOARD_MAX_GONE_PERCENT", "AZURE_DEVOPS_REPOSITORIES", "AZURE_DEVOPS_REPOSITORY"} {
 			t.Setenv(k, "")
 		}
 		// Unreachable database: any test reaching the connection step would fail differently.
@@ -96,10 +96,15 @@ func TestRunValidationBeforeConnecting(t *testing.T) {
 		{"bad from", []string{"--from", "yesterday"}, nil, "invalid time"},
 		{"bad overlap", nil, map[string]string{"SYNC_OVERLAP": "two hours"}, "SYNC_OVERLAP"},
 		{"bad concurrency", nil, map[string]string{"COLLECTOR_CONCURRENCY": "99"}, "COLLECTOR_CONCURRENCY"},
+		{"bad gone share", nil, map[string]string{"BOARD_MAX_GONE_PERCENT": "120"}, "BOARD_MAX_GONE_PERCENT"},
+		{"confirmation without the snapshot", []string{"--confirm-mass-deletion"}, nil, "needs --sources work_items"},
 		{"missing database", nil, map[string]string{"DATABASE_URL": ""}, "DATABASE_URL is required"},
 		{"missing credentials", nil, map[string]string{"AZURE_DEVOPS_PAT": ""}, "credentials required"},
 		{"missing organization", nil, map[string]string{"AZURE_DEVOPS_ORG": ""}, "AZURE_DEVOPS_ORG and AZURE_DEVOPS_PROJECT are required"},
 		{"missing repositories", nil, map[string]string{"AZURE_DEVOPS_REPOSITORIES": ""}, "repositories, work item types"},
+		{"no repositories needed for the snapshot", []string{"--sources", "work_items"}, map[string]string{"AZURE_DEVOPS_REPOSITORIES": ""}, "connect to PostgreSQL"},
+		{"board types ignored by the activity job", nil, map[string]string{"BOARD_WORK_ITEM_TYPES": ","}, "connect to PostgreSQL"},
+		{"empty board types", []string{"--sources", "work_items"}, map[string]string{"BOARD_WORK_ITEM_TYPES": ","}, "BOARD_WORK_ITEM_TYPES"},
 		{"unexpected argument", []string{"go"}, nil, "unexpected argument"},
 	}
 	for _, tc := range cases {

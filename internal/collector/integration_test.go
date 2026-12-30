@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -36,11 +37,13 @@ func testStore(t *testing.T) *store.Store {
 	}
 	t.Cleanup(s.Close)
 	_, err = s.Pool.Exec(ctx, `TRUNCATE commits, commit_files, git_ref_tips, pull_requests, task_events, work_items,
-		work_item_snapshot, sync_checkpoints, collection_run_sources, collection_runs, contributor_group_members, contributor_groups, identity_merges,
+		work_item_snapshot, work_item_type_states, iterations, work_item_findings, sync_checkpoints, collection_run_sources, collection_runs, contributor_group_members, contributor_groups, identity_merges,
 		identity_aliases, repositories CASCADE;
 		DELETE FROM work_area_rules WHERE priority = 5;
 		DELETE FROM identities WHERE identity_id NOT IN ('unassigned', 'unknown');
-		DELETE FROM app_metadata WHERE key = 'dataset'`)
+		DELETE FROM app_metadata WHERE key IN ('dataset', 'work_item_vocab_refreshed_at', 'work_item_snapshot_pending',
+			'work_item_snapshot_people', 'work_item_tag_parser_version');
+		UPDATE app_metadata SET value = '0' WHERE key = 'work_item_snapshot_version'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +51,7 @@ func testStore(t *testing.T) *store.Store {
 }
 
 type fakeADO struct {
+	fakeBoard // the snapshot source's side; see snapshot_integration_test.go
 	repo      facts.Repository
 	states    []string
 	revisions map[int][]facts.Revision
@@ -63,10 +67,20 @@ func (f *fakeADO) Repository(context.Context, string) (facts.Repository, error) 
 	}
 	return f.repo, nil
 }
-func (f *fakeADO) WorkItemTypeStates(context.Context, string) ([]string, error) {
-	return f.states, f.failTasks
+func (f *fakeADO) WorkItemTypeStates(_ context.Context, workItemType string) ([]facts.WorkItemState, error) {
+	out := []facts.WorkItemState{}
+	if workItemType == f.typeWithoutStates {
+		return nil, f.failTasks
+	}
+	for _, s := range f.states {
+		out = append(out, facts.WorkItemState{Name: s, Category: "InProgress", Color: "007acc"})
+	}
+	return out, f.failTasks
 }
-func (f *fakeADO) ChangedWorkItemIDs(context.Context, []string, time.Time) ([]int, error) {
+func (f *fakeADO) ChangedWorkItemIDs(_ context.Context, types []string, since time.Time) ([]int, error) {
+	if len(types) > 1 { // these tests collect one task type and several board types
+		return f.changedBoardIDs(since)
+	}
 	ids := []int{}
 	for id := range f.revisions {
 		ids = append(ids, id)
@@ -441,6 +455,37 @@ func TestCollectorEndToEnd(t *testing.T) {
 	}
 	if err := c.Run(ctx, Request{Mode: ModeScheduled}); err == nil || Classify(err) != "config" {
 		t.Fatalf("fixture snapshot accepted: %v", err)
+	}
+}
+
+type unreachableMirror struct{ Mirror }
+
+func (unreachableMirror) Fetch(context.Context) error { return errors.New("unreachable") }
+
+// A project's checkpoints must survive collecting a repository that has the project's name.
+func TestRepositoryNamedLikeTheProject(t *testing.T) {
+	db := testStore(t)
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO sync_checkpoints (source, scope) VALUES
+		('tasks', 'proj'), ('work_items', 'proj'), ('commits', 'proj'), ('pull_requests', 'proj')`); err != nil {
+		t.Fatal(err)
+	}
+	c := &Collector{
+		Config:  Config{Organization: "org", Project: "proj", Repositories: []string{"proj"}},
+		ADO:     &fakeADO{repo: facts.Repository{ID: "df164785-6f11-4e78-bcb1-ab75ba9677f0", Organization: "org", Project: "proj", Name: "proj"}},
+		Store:   db,
+		Log:     slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Mirrors: func(facts.Repository) Mirror { return unreachableMirror{} },
+	}
+	if err := c.Run(ctx, Request{Mode: ModeScheduled, Sources: map[string]bool{SourceCommits: true}}); err == nil {
+		t.Fatal("expected the unreachable mirror to fail")
+	}
+	var left string
+	if err := db.Pool.QueryRow(ctx, `SELECT string_agg(source, ',' ORDER BY source) FROM sync_checkpoints WHERE scope = 'proj'`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != "tasks,work_items" {
+		t.Fatalf("checkpoints left under the shared name: %s", left)
 	}
 }
 

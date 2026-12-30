@@ -66,7 +66,7 @@ Updating from the newer branch again restores them.
 docker compose --env-file .env.live -f compose.yaml -f compose.live.yaml up -d --build web
 ```
 
-Run the collector natively (its Git mirror can be large; keep it on a roomy disk) with `DATABASE_URL` pointing at the published port. A containerized collector is also available under the `collector` profile (`docker compose --profile collector run --rm collector`), using the `mirrors` volume and `AZURE_DEVOPS_PAT`.
+Run the collector natively (its Git mirror can be large; keep it on a roomy disk) with `DATABASE_URL` pointing at the published port. A containerized collector is also available under the `collector` profile (`docker compose --profile collector run --rm collector`), using the `mirrors` volume and `AZURE_DEVOPS_PAT`. `--sources work_items` refreshes only the work item snapshot and needs no Git mirror.
 
 ## Stop and restart without deleting data
 

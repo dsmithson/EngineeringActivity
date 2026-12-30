@@ -304,6 +304,8 @@ func (s *Store) ValidTimeZone(ctx context.Context, tz string) bool {
 }
 
 // MetricsSnapshot holds durable collector monitoring data for the /metrics exporter.
+// Runs and Last cover the activity job only: snapshot-only runs are far more frequent and
+// would hide its outcome. They are visible per source, under work_items.
 type MetricsSnapshot struct {
 	Sources []SourceMetrics
 	Runs    map[string]int64 // outcome -> total runs
@@ -314,11 +316,13 @@ type SourceMetrics struct {
 	SourceStatus
 	LastRun                     *RunTotals
 	Totals                      map[string]int64 // outcome -> total source runs
+	Requests                    *int64           // over the runs that counted them; nil if none did
 	Retries, Throttles, Fetched int64
 }
 
 type RunTotals struct {
 	Fetched, Inserted, Updated, Unchanged, Unknown, Retries, Throttles int64
+	Requests                                                           *int64 // nil if the run did not count them
 	DurationSeconds                                                    float64
 	Outcome                                                            string
 }
@@ -343,7 +347,7 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	for i := range snap.Sources {
 		bySource[snap.Sources[i].Source+"\x00"+snap.Sources[i].Scope] = &snap.Sources[i]
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT source, scope, outcome, count(*), sum(retries), sum(throttles), sum(fetched)
+	rows, err := s.Pool.Query(ctx, `SELECT source, scope, outcome, count(*), sum(requests), sum(retries), sum(throttles), sum(fetched)
 		FROM collection_run_sources WHERE outcome <> 'running' GROUP BY source, scope, outcome`)
 	if err != nil {
 		return snap, err
@@ -351,12 +355,19 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	for rows.Next() {
 		var source, scope, outcome string
 		var n, retries, throttles, fetched int64
-		if err := rows.Scan(&source, &scope, &outcome, &n, &retries, &throttles, &fetched); err != nil {
+		var requests *int64 // NULL when no run in the group counted them
+		if err := rows.Scan(&source, &scope, &outcome, &n, &requests, &retries, &throttles, &fetched); err != nil {
 			rows.Close()
 			return snap, err
 		}
 		if m := bySource[source+"\x00"+scope]; m != nil {
 			m.Totals[outcome] += n
+			if requests != nil {
+				if m.Requests == nil {
+					m.Requests = new(int64)
+				}
+				*m.Requests += *requests
+			}
 			m.Retries += retries
 			m.Throttles += throttles
 			m.Fetched += fetched
@@ -367,15 +378,15 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 		return snap, err
 	}
 	rows, err = s.Pool.Query(ctx, `SELECT DISTINCT ON (source, scope) source, scope, fetched, inserted, updated, unchanged, unknown_stats,
-			retries, throttles, extract(epoch FROM finished_at - started_at), outcome
-		FROM collection_run_sources WHERE finished_at IS NOT NULL ORDER BY source, scope, finished_at DESC`)
+			requests, retries, throttles, extract(epoch FROM finished_at - started_at), outcome
+		FROM collection_run_sources WHERE finished_at IS NOT NULL AND outcome <> 'skipped' ORDER BY source, scope, finished_at DESC`)
 	if err != nil {
 		return snap, err
 	}
 	for rows.Next() {
 		var source, scope string
 		var t RunTotals
-		if err := rows.Scan(&source, &scope, &t.Fetched, &t.Inserted, &t.Updated, &t.Unchanged, &t.Unknown, &t.Retries, &t.Throttles, &t.DurationSeconds, &t.Outcome); err != nil {
+		if err := rows.Scan(&source, &scope, &t.Fetched, &t.Inserted, &t.Updated, &t.Unchanged, &t.Unknown, &t.Requests, &t.Retries, &t.Throttles, &t.DurationSeconds, &t.Outcome); err != nil {
 			rows.Close()
 			return snap, err
 		}
@@ -387,7 +398,7 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	if err := rows.Err(); err != nil {
 		return snap, err
 	}
-	rows, err = s.Pool.Query(ctx, `SELECT outcome, count(*) FROM collection_runs WHERE outcome <> 'running' GROUP BY outcome`)
+	rows, err = s.Pool.Query(ctx, `SELECT outcome, count(*) FROM collection_runs WHERE job = 'activity' AND outcome <> 'running' GROUP BY outcome`)
 	if err != nil {
 		return snap, err
 	}
@@ -406,7 +417,7 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	}
 	var last LastRun
 	err = s.Pool.QueryRow(ctx, `SELECT mode, outcome, started_at, coalesce(extract(epoch FROM finished_at - started_at), 0)
-		FROM collection_runs WHERE outcome <> 'running' ORDER BY started_at DESC LIMIT 1`).Scan(&last.Mode, &last.Outcome, &last.StartedAt, &last.DurationSeconds)
+		FROM collection_runs WHERE job = 'activity' AND outcome <> 'running' ORDER BY started_at DESC LIMIT 1`).Scan(&last.Mode, &last.Outcome, &last.StartedAt, &last.DurationSeconds)
 	if err == nil {
 		snap.Last = &last
 	}

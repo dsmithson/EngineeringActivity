@@ -23,10 +23,20 @@ import (
 // Source is everything the collector reads from Azure DevOps.
 type Source interface {
 	Repository(ctx context.Context, name string) (facts.Repository, error)
-	WorkItemTypeStates(ctx context.Context, workItemType string) ([]string, error)
+	// WorkItemTypeStates lists a type's states in workflow order. Azure DevOps answers an
+	// unknown type with an empty list, not an error.
+	WorkItemTypeStates(ctx context.Context, workItemType string) ([]facts.WorkItemState, error)
 	// ChangedWorkItemIDs lists work items of the given types changed at or after since.
 	ChangedWorkItemIDs(ctx context.Context, types []string, since time.Time) ([]int, error)
 	WorkItemRevisions(ctx context.Context, id int) ([]facts.Revision, error)
+	// ChangedHierarchyLinkIDs lists both ends of every parent-child link added or removed at
+	// or after since, including items of other types and projects.
+	ChangedHierarchyLinkIDs(ctx context.Context, since time.Time) ([]int, error)
+	// WorkItemsBatch reads the current fields of up to WorkItemBatchSize items from any
+	// project, keyed by id. Deleted or unreadable items are left out.
+	WorkItemsBatch(ctx context.Context, ids []int, fields []string) (map[int]facts.Revision, error)
+	// Iterations lists the project's iteration tree, parents before children.
+	Iterations(ctx context.Context) ([]facts.Iteration, error)
 	// PullRequests lists PRs of any status. With a zero query time range every PR in the
 	// repository is listed (backfill); otherwise PRs created or closed within the range.
 	PullRequests(ctx context.Context, repositoryID string, q PRQuery, page func([]facts.PullRequest) error) error
@@ -73,15 +83,15 @@ func (c *Client) Repository(ctx context.Context, name string) (facts.Repository,
 	return repo, nil
 }
 
-func (c *Client) WorkItemTypeStates(ctx context.Context, workItemType string) ([]string, error) {
+func (c *Client) WorkItemTypeStates(ctx context.Context, workItemType string) ([]facts.WorkItemState, error) {
 	states, err := c.wit.GetWorkItemTypeStates(ctx, workitemtracking.GetWorkItemTypeStatesArgs{Project: &c.Project, Type: &workItemType})
 	if err != nil {
 		return nil, err
 	}
-	out := []string{}
+	out := []facts.WorkItemState{}
 	for _, s := range *states {
 		if s.Name != nil {
-			out = append(out, *s.Name)
+			out = append(out, facts.WorkItemState{Name: *s.Name, Category: str(s.Category), Color: str(s.Color)})
 		}
 	}
 	return out, nil

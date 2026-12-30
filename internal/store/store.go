@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/dsmithson/EngineeringActivity/internal/facts"
@@ -38,12 +40,16 @@ func (s *Store) Close() { s.Pool.Close() }
 func (s *Store) Ping(ctx context.Context) error { return s.Pool.Ping(ctx) }
 
 // Counts reports how an upsert batch changed the database.
-type Counts struct{ Inserted, Updated, Unchanged int }
+type Counts struct {
+	Inserted, Updated, Unchanged int
+	Gone                         int // snapshot items marked gone; also counted in Updated
+}
 
 func (c *Counts) Add(o Counts) {
 	c.Inserted += o.Inserted
 	c.Updated += o.Updated
 	c.Unchanged += o.Unchanged
+	c.Gone += o.Gone
 }
 
 // collectorLockKey guards against concurrent collectors writing the same facts.
@@ -52,12 +58,22 @@ const collectorLockKey = 721804913
 // Lock takes the collector advisory lock on a dedicated connection. The returned release
 // function must be called to free it.
 func (s *Store) Lock(ctx context.Context) (func(), error) {
+	return s.lock(ctx, "$1::bigint", collectorLockKey)
+}
+
+// LockSnapshot takes the work item snapshot's own lock, so the frequent snapshot job and the
+// activity job can overlap but never write the snapshot at the same time.
+func (s *Store) LockSnapshot(ctx context.Context) (func(), error) {
+	return s.lock(ctx, "$1::integer, 2", collectorLockKey)
+}
+
+func (s *Store) lock(ctx context.Context, key string, arg int) (func(), error) {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var ok bool
-	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", collectorLockKey).Scan(&ok); err != nil {
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock("+key+")", arg).Scan(&ok); err != nil {
 		conn.Release()
 		return nil, err
 	}
@@ -66,7 +82,7 @@ func (s *Store) Lock(ctx context.Context) (func(), error) {
 		return nil, ErrLocked
 	}
 	return func() {
-		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", collectorLockKey)
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock("+key+")", arg)
 		conn.Release()
 	}, nil
 }
@@ -107,16 +123,26 @@ func (s *Store) RepositoryID(ctx context.Context, organization, project, name st
 	return id, err
 }
 
-// ForgetScope removes checkpoints recorded under a scope that is no longer used, such as a
-// repository name recorded before its ID was known.
-func (s *Store) ForgetScope(ctx context.Context, scope string) error {
-	_, err := s.Pool.Exec(ctx, `DELETE FROM sync_checkpoints WHERE scope = $1`, scope)
+// ForgetRepositoryName removes repository checkpoints recorded under a name before its ID was
+// known. Other sources are scoped to the project, which may have the same name.
+func (s *Store) ForgetRepositoryName(ctx context.Context, name string) error {
+	_, err := s.Pool.Exec(ctx, `DELETE FROM sync_checkpoints WHERE scope = $1 AND source IN ('commits', 'pull_requests')`, name)
 	return err
 }
 
 // upsertIdentities records Azure identities and learns their email aliases. Manual aliases
 // always win over learned ones.
 func upsertIdentities(ctx context.Context, tx pgx.Tx, ids []facts.Identity) error {
+	return saveIdentities(ctx, tx, ids, true)
+}
+
+// saveIdentities records Azure identities in id order: the activity and snapshot jobs can
+// run at the same time, and a shared order keeps them from deadlocking on these rows.
+// learnAliases must be false for anything that is not activity: a new alias re-credits
+// existing commits to the identity, which would change per-person and per-group figures.
+func saveIdentities(ctx context.Context, tx pgx.Tx, ids []facts.Identity, learnAliases bool) error {
+	ids = slices.Clone(ids)
+	slices.SortStableFunc(ids, func(a, b facts.Identity) int { return strings.Compare(a.ID, b.ID) })
 	seen := map[string]bool{}
 	batch := &pgx.Batch{}
 	for _, i := range ids {
@@ -131,7 +157,7 @@ func upsertIdentities(ctx context.Context, tx pgx.Tx, ids []facts.Identity) erro
 			WHERE (identities.display_name, identities.unique_name, identities.is_service)
 				IS DISTINCT FROM (excluded.display_name, excluded.unique_name, excluded.is_service)`,
 			i.ID, i.DisplayName, i.UniqueName, i.IsService)
-		if email := i.AliasEmail(); email != "" {
+		if email := i.AliasEmail(); learnAliases && email != "" {
 			batch.Queue(`INSERT INTO identity_aliases (email, identity_id, source) VALUES ($1, $2, 'ado_unique_name')
 				ON CONFLICT (email) DO UPDATE SET identity_id = excluded.identity_id, updated_at = CURRENT_TIMESTAMP
 				WHERE identity_aliases.source = 'ado_unique_name' AND identity_aliases.identity_id <> excluded.identity_id`,
@@ -432,10 +458,11 @@ func (s *Store) Checkpoint(ctx context.Context, source, scope string) (Checkpoin
 
 // Advance records a successful collection of [from, to). The watermark only moves
 // forward and coverage only extends backward, so a backfill never rewinds hourly progress.
-func (s *Store) Advance(ctx context.Context, source, scope string, from, to time.Time, reconciled bool) error {
+// warningClass names a problem that did not stop the source from collecting, or is "".
+func (s *Store) Advance(ctx context.Context, source, scope string, from, to time.Time, reconciled bool, warningClass string) error {
 	_, err := s.Pool.Exec(ctx, `INSERT INTO sync_checkpoints (source, scope, watermark, coverage_start, last_success_at, last_attempt_at,
 			last_reconcile_at, last_outcome, last_error_class)
-		VALUES ($1, $2, $4, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CASE WHEN $5 THEN CURRENT_TIMESTAMP END, 'success', NULL)
+		VALUES ($1, $2, $4, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CASE WHEN $5 THEN CURRENT_TIMESTAMP END, 'success', nullif($6, ''))
 		ON CONFLICT (source, scope) DO UPDATE SET
 			watermark = CASE WHEN sync_checkpoints.watermark IS NULL OR excluded.watermark > sync_checkpoints.watermark
 				THEN excluded.watermark ELSE sync_checkpoints.watermark END,
@@ -443,8 +470,8 @@ func (s *Store) Advance(ctx context.Context, source, scope string, from, to time
 				THEN excluded.coverage_start ELSE sync_checkpoints.coverage_start END,
 			last_success_at = CURRENT_TIMESTAMP, last_attempt_at = CURRENT_TIMESTAMP,
 			last_reconcile_at = coalesce(excluded.last_reconcile_at, sync_checkpoints.last_reconcile_at),
-			last_outcome = 'success', last_error_class = NULL`,
-		source, scope, from, to, reconciled)
+			last_outcome = 'success', last_error_class = excluded.last_error_class`,
+		source, scope, from, to, reconciled, warningClass)
 	return err
 }
 
@@ -467,12 +494,12 @@ type RunSource struct {
 	Fetched                int
 	Counts                 Counts
 	UnknownStats           int
-	Retries, Throttles     int
-	ErrorClass             string
+	// Requests counts Azure DevOps calls, including retries.
+	Requests, Retries, Throttles int
+	// ErrorClass explains a failure, or with a success outcome a problem worth reporting.
+	ErrorClass string
 }
 
-// StartRun records a new run. It must be called while holding the collector lock, so any
-// run still marked running was interrupted (killed, OOM, node loss) and is closed as failed.
 // RefreshWorkAreas tags commits whose work-area tags are missing or stale (see
 // refresh_work_area_tags in db/changelog/changes/005-work-areas.sql).
 func (s *Store) RefreshWorkAreas(ctx context.Context) (int, error) {
@@ -481,19 +508,30 @@ func (s *Store) RefreshWorkAreas(ctx context.Context) (int, error) {
 	return n, err
 }
 
-func (s *Store) StartRun(ctx context.Context, runID, mode string, started time.Time) error {
+// StartRun records a new run of a job. It must be called while holding that job's lock, so
+// any run of the same job still marked running was interrupted (killed, OOM, node loss) and
+// is closed as failed. The other job may be running right now and is left alone.
+func (s *Store) StartRun(ctx context.Context, runID, job, mode string, started time.Time) error {
 	return inTx(ctx, s, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE collection_run_sources SET outcome = 'failed', error_class = 'interrupted', finished_at = CURRENT_TIMESTAMP
-			WHERE outcome = 'running'`); err != nil {
+			WHERE outcome = 'running' AND run_id IN (SELECT run_id FROM collection_runs WHERE job = $1)`, job); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE collection_runs SET outcome = 'failed', error_class = 'interrupted', finished_at = CURRENT_TIMESTAMP
-			WHERE outcome = 'running'`); err != nil {
+			WHERE outcome = 'running' AND job = $1`, job); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO collection_runs (run_id, mode, started_at, outcome) VALUES ($1, $2, $3, 'running')`, runID, mode, started)
+		_, err := tx.Exec(ctx, `INSERT INTO collection_runs (run_id, job, mode, started_at, outcome) VALUES ($1, $2, $3, $4, 'running')`, runID, job, mode, started)
 		return err
 	})
+}
+
+// SkipRun records a run that did nothing because another collector holds its job's lock.
+// Unlike StartRun it leaves running rows alone: one of them is probably that collector.
+func (s *Store) SkipRun(ctx context.Context, runID, job, mode string, started time.Time) error {
+	_, err := s.Pool.Exec(ctx, `INSERT INTO collection_runs (run_id, job, mode, started_at, finished_at, outcome)
+		VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, 'skipped')`, runID, job, mode, started)
+	return err
 }
 
 func (s *Store) RecordRunSource(ctx context.Context, runID string, r RunSource) error {
@@ -502,14 +540,14 @@ func (s *Store) RecordRunSource(ctx context.Context, runID string, r RunSource) 
 		errClass = r.ErrorClass
 	}
 	_, err := s.Pool.Exec(ctx, `INSERT INTO collection_run_sources (run_id, source, scope, started_at, finished_at, window_start, window_end,
-			outcome, fetched, inserted, updated, unchanged, unknown_stats, retries, throttles, error_class)
-		VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			outcome, fetched, inserted, updated, unchanged, unknown_stats, requests, retries, throttles, error_class)
+		VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		ON CONFLICT (run_id, source, scope) DO UPDATE SET finished_at = CURRENT_TIMESTAMP, outcome = excluded.outcome,
 			fetched = excluded.fetched, inserted = excluded.inserted, updated = excluded.updated, unchanged = excluded.unchanged,
-			unknown_stats = excluded.unknown_stats, retries = excluded.retries, throttles = excluded.throttles,
+			unknown_stats = excluded.unknown_stats, requests = excluded.requests, retries = excluded.retries, throttles = excluded.throttles,
 			error_class = excluded.error_class`,
 		runID, r.Source, r.Scope, r.StartedAt, r.WindowStart, r.WindowEnd, r.Outcome, r.Fetched, r.Counts.Inserted,
-		r.Counts.Updated, r.Counts.Unchanged, r.UnknownStats, r.Retries, r.Throttles, errClass)
+		r.Counts.Updated, r.Counts.Unchanged, r.UnknownStats, r.Requests, r.Retries, r.Throttles, errClass)
 	return err
 }
 
