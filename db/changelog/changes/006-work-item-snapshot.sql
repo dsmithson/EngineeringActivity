@@ -38,10 +38,13 @@ CREATE TABLE work_item_snapshot (
     is_fixture boolean NOT NULL DEFAULT false,
     first_seen_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (organization, project, work_item_id)
+    PRIMARY KEY (organization, project, work_item_id),
+    CHECK ((gone_at IS NULL) = (gone_reason IS NULL))
 );
-CREATE INDEX work_item_snapshot_parent_idx ON work_item_snapshot (organization, project, parent_id);
-CREATE INDEX work_item_snapshot_live_idx ON work_item_snapshot (organization, project, work_item_type) WHERE gone_at IS NULL;
+-- parent_id comes first on purpose. Until the table has statistics, an index that starts with
+-- (organization, project) looks as good as the primary key for finding one item, and the
+-- planner then reads the whole project for every tag's foreign key check.
+CREATE INDEX work_item_snapshot_parent_idx ON work_item_snapshot (parent_id, organization, project);
 
 -- One row per tag on an item. 'key:value' tags have a lowercased tag_key and a trimmed,
 -- case-preserved tag_value; plain tags have neither.
@@ -53,6 +56,7 @@ CREATE TABLE work_item_tags (
     tag_key text,
     tag_value text,
     PRIMARY KEY (organization, project, work_item_id, tag),
+    CHECK ((tag_key IS NULL) = (tag_value IS NULL)),
     FOREIGN KEY (organization, project, work_item_id)
         REFERENCES work_item_snapshot (organization, project, work_item_id) ON DELETE CASCADE
 );
