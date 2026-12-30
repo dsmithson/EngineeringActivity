@@ -75,7 +75,7 @@ func TestRunValidationBeforeConnecting(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	base := func(t *testing.T) {
 		clearCreds(t)
-		for _, k := range []string{"SYNC_OVERLAP", "SYNC_BOOTSTRAP", "RECONCILE_EVERY", "RECONCILE_WINDOW", "COLLECTOR_CONCURRENCY", "COMPLETION_STATES", "WORK_ITEM_TYPES", "BOARD_WORK_ITEM_TYPES", "BOARD_MAX_GONE_PERCENT", "AZURE_DEVOPS_REPOSITORIES", "AZURE_DEVOPS_REPOSITORY"} {
+		for _, k := range []string{"SYNC_OVERLAP", "SYNC_BOOTSTRAP", "RECONCILE_EVERY", "RECONCILE_WINDOW", "COLLECTOR_CONCURRENCY", "COMPLETION_STATES", "WORK_ITEM_TYPES", "BOARD_WORK_ITEM_TYPES", "BOARD_MAX_GONE_PERCENT", "BOARD_TIME_ZONE", "AZURE_DEVOPS_REPOSITORIES", "AZURE_DEVOPS_REPOSITORY"} {
 			t.Setenv(k, "")
 		}
 		// Unreachable database: any test reaching the connection step would fail differently.
@@ -97,6 +97,8 @@ func TestRunValidationBeforeConnecting(t *testing.T) {
 		{"bad overlap", nil, map[string]string{"SYNC_OVERLAP": "two hours"}, "SYNC_OVERLAP"},
 		{"bad concurrency", nil, map[string]string{"COLLECTOR_CONCURRENCY": "99"}, "COLLECTOR_CONCURRENCY"},
 		{"bad gone share", nil, map[string]string{"BOARD_MAX_GONE_PERCENT": "120"}, "BOARD_MAX_GONE_PERCENT"},
+		{"bad board time zone", nil, map[string]string{"BOARD_TIME_ZONE": "Mars/Olympus"}, `BOARD_TIME_ZONE: "Mars/Olympus" is not`},
+		{"good board time zone", nil, map[string]string{"BOARD_TIME_ZONE": "America/Denver"}, "connect to PostgreSQL"},
 		{"confirmation without the snapshot", []string{"--confirm-mass-deletion"}, nil, "needs --sources work_items"},
 		{"missing database", nil, map[string]string{"DATABASE_URL": ""}, "DATABASE_URL is required"},
 		{"missing credentials", nil, map[string]string{"AZURE_DEVOPS_PAT": ""}, "credentials required"},

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dsmithson/EngineeringActivity/internal/ado"
+	"github.com/dsmithson/EngineeringActivity/internal/boardtime"
 	"github.com/dsmithson/EngineeringActivity/internal/collector"
 	"github.com/dsmithson/EngineeringActivity/internal/facts"
 	"github.com/dsmithson/EngineeringActivity/internal/gitmirror"
@@ -190,6 +191,9 @@ func run(args []string, log *slog.Logger) error {
 	}
 	if cfg.MaxGonePercent, err = strconv.Atoi(env("BOARD_MAX_GONE_PERCENT", "20")); err != nil || cfg.MaxGonePercent < 0 || cfg.MaxGonePercent > 100 {
 		return errors.New("BOARD_MAX_GONE_PERCENT must be 0-100")
+	}
+	if cfg.BoardTimeZone, err = boardtime.FromEnv(); err != nil {
+		return err
 	}
 	if cfg.Organization == "" || cfg.Project == "" {
 		return errors.New("AZURE_DEVOPS_ORG and AZURE_DEVOPS_PROJECT are required")

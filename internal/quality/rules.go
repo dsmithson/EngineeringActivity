@@ -3,7 +3,8 @@
 //
 // Each rule is one SQL file in rules/ that starts with a header of "-- name: value" comment
 // lines (id, severity, title, description and optionally requires-key). The query takes the
-// organization as $1 and the project as $2, reads wi_current and work_item_tags, and returns
+// organization as $1, the project as $2 and, if it needs the date, today as $3 (never the database
+// clock, whose date depends on a time zone). It reads wi_current and work_item_tags, and returns
 // (work_item_id integer, detail jsonb).
 package quality
 
@@ -31,6 +32,14 @@ type Rule struct {
 	// the rule is skipped (it produces nothing and its open findings resolve).
 	RequiresKey string `json:"-"`
 	SQL         string `json:"-"`
+}
+
+// args are the query's parameters. PostgreSQL rejects a parameter that the query does not use.
+func (r Rule) args(organization, project, today string) []any {
+	if strings.Contains(r.SQL, "$3") {
+		return []any{organization, project, today}
+	}
+	return []any{organization, project}
 }
 
 const (

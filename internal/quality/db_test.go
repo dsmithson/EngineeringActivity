@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dsmithson/EngineeringActivity/internal/boardtime"
 	"github.com/dsmithson/EngineeringActivity/internal/store"
 	"github.com/jackc/pgx/v5"
 )
@@ -52,6 +53,11 @@ func testTx(t *testing.T) (context.Context, pgx.Tx) {
 		t.Fatal(err)
 	}
 	return ctx, tx
+}
+
+// runNow runs the rules on today's UTC date, which is what the fixtures are relative to.
+func runNow(ctx context.Context, tx pgx.Tx, organization, project string) (Result, error) {
+	return Run(ctx, tx, organization, project, boardtime.Date(time.Now(), time.UTC))
 }
 
 func seededTx(t *testing.T) (context.Context, pgx.Tx) {
@@ -112,7 +118,7 @@ var fixtureFindings = map[string][]int{
 
 func TestRulesAgainstTheFixtures(t *testing.T) {
 	ctx, tx := seededTx(t)
-	res, err := Run(ctx, tx, fixtureOrg, fixtureProj)
+	res, err := runNow(ctx, tx, fixtureOrg, fixtureProj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +158,7 @@ func TestRulesAgainstTheFixtures(t *testing.T) {
 // lists above; this names them so the intent survives edits to the fixtures.
 func TestFixtureNearMissesAreNotReported(t *testing.T) {
 	ctx, tx := seededTx(t)
-	if _, err := Run(ctx, tx, fixtureOrg, fixtureProj); err != nil {
+	if _, err := runNow(ctx, tx, fixtureOrg, fixtureProj); err != nil {
 		t.Fatal(err)
 	}
 	got := openFindings(t, ctx, tx, fixtureOrg, fixtureProj)
@@ -184,7 +190,7 @@ func TestSkippedWithoutReleaseKey(t *testing.T) {
 	if _, err := tx.Exec(ctx, `DELETE FROM work_item_tags WHERE organization = $1 AND project = $2 AND tag_key = 'release'`, fixtureOrg, fixtureProj); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Run(ctx, tx, fixtureOrg, fixtureProj)
+	res, err := runNow(ctx, tx, fixtureOrg, fixtureProj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +251,7 @@ func TestFindingsLifecycle(t *testing.T) {
 	pause := func() { time.Sleep(20 * time.Millisecond) }
 
 	// 1. New.
-	res, err := Run(ctx, tx, org, proj)
+	res, err := runNow(ctx, tx, org, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +265,7 @@ func TestFindingsLifecycle(t *testing.T) {
 
 	// 2. Still present: last_seen moves, first_seen does not.
 	pause()
-	res, err = Run(ctx, tx, org, proj)
+	res, err = runNow(ctx, tx, org, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +280,7 @@ func TestFindingsLifecycle(t *testing.T) {
 	// 3. Resolved: item 1 is closed. Item 2 stays open and untouched in meaning.
 	exec(`UPDATE work_item_snapshot SET state = 'Closed' WHERE organization = $1 AND project = $2 AND work_item_id = 1`, org, proj)
 	pause()
-	res, err = Run(ctx, tx, org, proj)
+	res, err = runNow(ctx, tx, org, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +297,7 @@ func TestFindingsLifecycle(t *testing.T) {
 
 	// 4. A run that still does not produce it leaves resolved_at alone.
 	pause()
-	if _, err = Run(ctx, tx, org, proj); err != nil {
+	if _, err = runNow(ctx, tx, org, proj); err != nil {
 		t.Fatal(err)
 	}
 	if a := read(1); a.resolved == nil || !a.resolved.Equal(*a3.resolved) {
@@ -301,7 +307,7 @@ func TestFindingsLifecycle(t *testing.T) {
 	// 5. Reopened: the item comes back.
 	exec(`UPDATE work_item_snapshot SET state = 'New' WHERE organization = $1 AND project = $2 AND work_item_id = 1`, org, proj)
 	pause()
-	res, err = Run(ctx, tx, org, proj)
+	res, err = runNow(ctx, tx, org, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +321,7 @@ func TestFindingsLifecycle(t *testing.T) {
 
 	// 6. A finding whose item left the snapshot (gone) resolves too.
 	exec(`UPDATE work_item_snapshot SET gone_at = now(), gone_reason = 'deleted' WHERE organization = $1 AND project = $2 AND work_item_id = 2`, org, proj)
-	if _, err = Run(ctx, tx, org, proj); err != nil {
+	if _, err = runNow(ctx, tx, org, proj); err != nil {
 		t.Fatal(err)
 	}
 	if a := read(2); a.resolved == nil {
@@ -326,7 +332,7 @@ func TestFindingsLifecycle(t *testing.T) {
 	if _, err = tx.Exec(ctx, `INSERT INTO work_item_findings (organization, project, rule_id, work_item_id) VALUES ($1, 'OTHER', 'task-without-parent', 77)`, org); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = Run(ctx, tx, org, proj); err != nil {
+	if _, err = runNow(ctx, tx, org, proj); err != nil {
 		t.Fatal(err)
 	}
 	if got := openFindings(t, ctx, tx, org, "OTHER")["task-without-parent"]; !reflect.DeepEqual(got, []int{77}) {
@@ -372,7 +378,7 @@ func TestRuleEdgeCases(t *testing.T) {
 	item(9, "Task", "New", 8, "release:4.0.0")
 	item(10, "Task", "New", 9, "release:4.0.0")
 
-	if _, err := Run(ctx, tx, org, proj); err != nil {
+	if _, err := runNow(ctx, tx, org, proj); err != nil {
 		t.Fatal(err)
 	}
 	got := openFindings(t, ctx, tx, org, proj)
@@ -421,7 +427,7 @@ func TestTagVariantTieBreakIsStable(t *testing.T) {
 		}
 	}
 	for i := 0; i < 3; i++ {
-		if _, err := Run(ctx, tx, org, proj); err != nil {
+		if _, err := runNow(ctx, tx, org, proj); err != nil {
 			t.Fatal(err)
 		}
 		// Byte order: "zone:BETA" < "zone:Beta", so BETA is kept and Beta (item 1) is flagged.
@@ -499,7 +505,7 @@ func TestRuleTimingAtScale(t *testing.T) {
 	total := time.Duration(0)
 	for _, r := range rules {
 		start := time.Now()
-		rows, err := tx.Query(ctx, r.SQL, org, proj)
+		rows, err := tx.Query(ctx, r.SQL, r.args(org, proj, boardtime.Date(time.Now(), time.UTC))...)
 		if err != nil {
 			t.Fatalf("%s: %v", r.ID, err)
 		}
@@ -521,14 +527,14 @@ func TestRuleTimingAtScale(t *testing.T) {
 		}
 	}
 	start := time.Now()
-	res, err := Run(ctx, tx, org, proj)
+	res, err := runNow(ctx, tx, org, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if os.Getenv("QUALITY_TIMING") != "" {
 		fmt.Printf("%-32s %6d open %8.1f ms (queries alone %.1f ms)\n", "Run (all rules, first)", res.TotalOpen(), float64(time.Since(start).Microseconds())/1000, float64(total.Microseconds())/1000)
 		start = time.Now()
-		if _, err := Run(ctx, tx, org, proj); err != nil {
+		if _, err := runNow(ctx, tx, org, proj); err != nil {
 			t.Fatal(err)
 		}
 		fmt.Printf("%-32s %6s      %8.1f ms\n", "Run (all rules, repeat)", "", float64(time.Since(start).Microseconds())/1000)

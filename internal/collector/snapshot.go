@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dsmithson/EngineeringActivity/internal/ado"
+	"github.com/dsmithson/EngineeringActivity/internal/boardtime"
 	"github.com/dsmithson/EngineeringActivity/internal/facts"
 	"github.com/dsmithson/EngineeringActivity/internal/quality"
 	"github.com/dsmithson/EngineeringActivity/internal/store"
@@ -196,7 +197,7 @@ func (c *Collector) finishSnapshot(ctx context.Context, full bool, r *store.RunS
 	var res quality.Result
 	done, err := c.Store.FinishSnapshot(ctx, c.Config.Organization, c.Config.Project, full, func(ctx context.Context, tx pgx.Tx, organization, project string) (bool, error) {
 		var err error
-		res, err = evaluate(ctx, tx, organization, project)
+		res, err = evaluate(ctx, tx, organization, project, boardtime.Date(c.Now(), c.Config.BoardTimeZone))
 		return res.Changed, err
 	})
 	if err != nil {

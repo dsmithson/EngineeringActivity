@@ -67,13 +67,16 @@ func (r Result) TotalOpen() int {
 //     no longer exists;
 //   - a finding resolved more than 90 days ago is deleted.
 //
+// today is the board's calendar date (YYYY-MM-DD, see package boardtime), for the rules about the
+// current sprint. The read API must use the same zone, or the two disagree near midnight.
+//
 // Result.Changed says whether anything a reader would notice changed.
 //
 // Call from the collector, after the snapshot is written and ANALYZE has run:
 //
 //	tx, _ := pool.Begin(ctx)
 //	defer tx.Rollback(ctx)
-//	res, err := quality.Run(ctx, tx, organization, project)
+//	res, err := quality.Run(ctx, tx, organization, project, today)
 //	if err == nil { err = tx.Commit(ctx) }
 //
 // and log res.Rules (one RuleCounts per rule).
@@ -81,14 +84,14 @@ func (r Result) TotalOpen() int {
 // The caller owns the transaction: it should hold the collector lock, run this after the
 // snapshot is written (and after ANALYZE on work_item_snapshot and work_item_tags), and commit.
 // On an error the caller must roll back; the findings are then unchanged.
-func Run(ctx context.Context, tx pgx.Tx, organization, project string) (Result, error) {
+func Run(ctx context.Context, tx pgx.Tx, organization, project, today string) (Result, error) {
 	rules, err := Rules()
 	if err != nil {
 		return Result{}, err
 	}
 	var res Result
 	for _, rule := range rules {
-		c, err := runRule(ctx, tx, rule, organization, project)
+		c, err := runRule(ctx, tx, rule, organization, project, today)
 		if err != nil {
 			return Result{}, RuleError{RuleID: rule.ID, Err: err}
 		}
@@ -127,7 +130,7 @@ type produced struct {
 	details []json.RawMessage
 }
 
-func runRule(ctx context.Context, tx pgx.Tx, rule Rule, organization, project string) (RuleCounts, error) {
+func runRule(ctx context.Context, tx pgx.Tx, rule Rule, organization, project, today string) (RuleCounts, error) {
 	c := RuleCounts{RuleID: rule.ID}
 	var p produced
 	skip := false
@@ -141,7 +144,7 @@ func runRule(ctx context.Context, tx pgx.Tx, rule Rule, organization, project st
 	}
 	c.Skipped = skip
 	if !skip {
-		rows, err := tx.Query(ctx, rule.SQL, organization, project)
+		rows, err := tx.Query(ctx, rule.SQL, rule.args(organization, project, today)...)
 		if err != nil {
 			return c, err
 		}

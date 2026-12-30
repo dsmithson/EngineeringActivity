@@ -629,7 +629,7 @@ func TestSnapshotQualityTransaction(t *testing.T) {
 	b := newBoardTest(t)
 	b.fake.items[1] = boardItem(1, "Bug", nil)
 	calls := 0
-	b.c.Quality = func(ctx context.Context, tx pgx.Tx, organization, project string) (quality.Result, error) {
+	b.c.Quality = func(ctx context.Context, tx pgx.Tx, organization, project, today string) (quality.Result, error) {
 		calls++
 		var items, analyzed int
 		var timeout string
@@ -657,6 +657,64 @@ func TestSnapshotQualityTransaction(t *testing.T) {
 		t.Fatalf("calls %d version %d", calls, b.version())
 	}
 	b.want("timeouts after the rules", b.text(`SELECT string_agg(value, ',') FROM test_timeout`), "0,0")
+}
+
+// The collector's rule and the read API must name the same sprint at the same instant. Every
+// case but the default one gives another sprint when either side uses the UTC date.
+func TestBoardTimeZoneAgreement(t *testing.T) {
+	day := func(s string) *time.Time {
+		d, err := time.Parse(time.DateOnly, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &d
+	}
+	for _, c := range []struct {
+		name, zone, at string
+		sprint         int
+	}{
+		{"default", "", "2027-03-01T02:00:00Z", 2},
+		{"behind UTC, last evening of the sprint", "America/Phoenix", "2027-03-01T02:00:00Z", 1},
+		{"ahead of UTC, first morning of the sprint", "Pacific/Auckland", "2027-02-28T12:00:00Z", 2},
+		// Sprint 2 ends on 14 March 2027, when Denver moves from UTC-7 to UTC-6.
+		{"daylight saving, before midnight", "America/Denver", "2027-03-15T05:30:00Z", 2},
+		{"daylight saving, after midnight", "America/Denver", "2027-03-15T06:30:00Z", 3},
+		// Sprint 4 ends on 7 November 2027, when Denver returns to UTC-7.
+		{"daylight saving ends, before midnight", "America/Denver", "2027-11-08T06:30:00Z", 4},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBoardTest(t)
+			var zone *time.Location
+			if c.zone != "" {
+				var err error
+				if zone, err = time.LoadLocation(c.zone); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at, err := time.Parse(time.RFC3339, c.at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.now, b.c.Config.BoardTimeZone = at, zone
+			for i, dates := range [][2]string{{"2027-02-15", "2027-02-28"}, {"2027-03-01", "2027-03-14"}, {"2027-03-15", "2027-03-28"},
+				{"2027-10-25", "2027-11-07"}, {"2027-11-08", "2027-11-21"}} {
+				name := fmt.Sprintf("Sprint %d", i+1)
+				b.fake.iterations = append(b.fake.iterations, facts.Iteration{Path: `proj\` + name, Name: name, Depth: 1, Start: day(dates[0]), Finish: day(dates[1])})
+				b.fake.items[i+1] = boardItem(1, "Bug", map[string]any{"System.IterationPath": `proj\` + name})
+			}
+			b.fake.items[99] = boardItem(1, "Epic", map[string]any{"System.Tags": "release:3.2.0"})
+			b.run(snapshotOnly)
+			b.want("rule", b.text(`SELECT string_agg(work_item_id::text, ',') FROM work_item_findings
+				WHERE rule_id = 'no-release-current-iteration' AND resolved_at IS NULL`), fmt.Sprint(c.sprint))
+			data, err := b.db.WorkItems(context.Background(), store.WorkItemsOptions{Today: at, TimeZone: zone})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := data.Iterations.Current; got == nil || *got != fmt.Sprintf(`proj\Sprint %d`, c.sprint) {
+				t.Errorf("API current iteration %v, want sprint %d", got, c.sprint)
+			}
+		})
+	}
 }
 
 func TestSnapshotFindings(t *testing.T) {
@@ -688,8 +746,8 @@ func TestSnapshotFindings(t *testing.T) {
 
 	// A rule times out after others have written: the item change and progress are kept, the
 	// findings are as they were, and the run is partial.
-	b.c.Quality = func(ctx context.Context, tx pgx.Tx, organization, project string) (quality.Result, error) {
-		if _, err := quality.Run(ctx, tx, organization, project); err != nil {
+	b.c.Quality = func(ctx context.Context, tx pgx.Tx, organization, project, today string) (quality.Result, error) {
+		if _, err := quality.Run(ctx, tx, organization, project, today); err != nil {
 			return quality.Result{}, err
 		}
 		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '20ms'`); err != nil {
