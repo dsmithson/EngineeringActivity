@@ -178,6 +178,9 @@ func (s *Server) MetricsHandler() http.Handler {
 	})
 }
 
+// runOutcomes are the finished outcomes of collection_runs.
+var runOutcomes = []string{"success", "partial", "failed", "skipped"}
+
 func writeCollector(b *strings.Builder, snap MetricsSnapshotView, now time.Time) {
 	gauge := func(name, help string) {
 		fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
@@ -260,17 +263,17 @@ func writeCollector(b *strings.Builder, snap MetricsSnapshotView, now time.Time)
 	for _, s := range snap.Sources {
 		fmt.Fprintf(b, "activity_source_throttles_total{%s} %d\n", labels(s.Source, s.ScopeName), s.Throttles)
 	}
-	counter("activity_collection_runs_total", "Persisted collector runs by outcome.")
-	for _, o := range []string{"success", "partial", "failed"} {
+	counter("activity_collection_runs_total", "Persisted activity collection runs by outcome.")
+	for _, o := range runOutcomes {
 		fmt.Fprintf(b, "activity_collection_runs_total{outcome=%q} %d\n", o, snap.Runs[o])
 	}
 	if snap.Last != nil {
-		gauge("activity_collection_last_run_timestamp_seconds", "Start time of the most recent finished collector run.")
+		gauge("activity_collection_last_run_timestamp_seconds", "Start time of the most recent finished activity collection run.")
 		fmt.Fprintf(b, "activity_collection_last_run_timestamp_seconds %s\n", epoch(&snap.Last.StartedAt))
-		gauge("activity_collection_last_run_duration_seconds", "Duration of the most recent finished collector run.")
+		gauge("activity_collection_last_run_duration_seconds", "Duration of the most recent finished activity collection run.")
 		fmt.Fprintf(b, "activity_collection_last_run_duration_seconds %g\n", snap.Last.DurationSeconds)
-		gauge("activity_collection_last_run_outcome", "1 for the outcome of the most recent finished collector run.")
-		for _, o := range []string{"success", "partial", "failed"} {
+		gauge("activity_collection_last_run_outcome", "1 for the outcome of the most recent finished activity collection run.")
+		for _, o := range runOutcomes {
 			v := 0
 			if snap.Last.Outcome == o {
 				v = 1

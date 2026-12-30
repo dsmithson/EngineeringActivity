@@ -304,6 +304,8 @@ func (s *Store) ValidTimeZone(ctx context.Context, tz string) bool {
 }
 
 // MetricsSnapshot holds durable collector monitoring data for the /metrics exporter.
+// Runs and Last cover the activity job only: snapshot-only runs are far more frequent and
+// would hide its outcome. They are visible per source, under work_items.
 type MetricsSnapshot struct {
 	Sources []SourceMetrics
 	Runs    map[string]int64 // outcome -> total runs
@@ -368,7 +370,7 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	}
 	rows, err = s.Pool.Query(ctx, `SELECT DISTINCT ON (source, scope) source, scope, fetched, inserted, updated, unchanged, unknown_stats,
 			retries, throttles, extract(epoch FROM finished_at - started_at), outcome
-		FROM collection_run_sources WHERE finished_at IS NOT NULL ORDER BY source, scope, finished_at DESC`)
+		FROM collection_run_sources WHERE finished_at IS NOT NULL AND outcome <> 'skipped' ORDER BY source, scope, finished_at DESC`)
 	if err != nil {
 		return snap, err
 	}
@@ -387,7 +389,7 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	if err := rows.Err(); err != nil {
 		return snap, err
 	}
-	rows, err = s.Pool.Query(ctx, `SELECT outcome, count(*) FROM collection_runs WHERE outcome <> 'running' GROUP BY outcome`)
+	rows, err = s.Pool.Query(ctx, `SELECT outcome, count(*) FROM collection_runs WHERE job = 'activity' AND outcome <> 'running' GROUP BY outcome`)
 	if err != nil {
 		return snap, err
 	}
@@ -406,7 +408,7 @@ func (s *Store) Metrics(ctx context.Context) (MetricsSnapshot, error) {
 	}
 	var last LastRun
 	err = s.Pool.QueryRow(ctx, `SELECT mode, outcome, started_at, coalesce(extract(epoch FROM finished_at - started_at), 0)
-		FROM collection_runs WHERE outcome <> 'running' ORDER BY started_at DESC LIMIT 1`).Scan(&last.Mode, &last.Outcome, &last.StartedAt, &last.DurationSeconds)
+		FROM collection_runs WHERE job = 'activity' AND outcome <> 'running' ORDER BY started_at DESC LIMIT 1`).Scan(&last.Mode, &last.Outcome, &last.StartedAt, &last.DurationSeconds)
 	if err == nil {
 		snap.Last = &last
 	}
