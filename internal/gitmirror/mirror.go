@@ -47,9 +47,29 @@ func (e *ErrGit) Error() string {
 	return "git " + e.Command + " failed: " + e.Detail
 }
 
+// repoEnv lists the variables that point Git at a particular repository. Git sets some of them
+// for hooks and `git rebase --exec`, and they win over the -C option and the current directory.
+var repoEnv = map[string]bool{
+	"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_COMMON_DIR": true, "GIT_INDEX_FILE": true, "GIT_OBJECT_DIRECTORY": true,
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true, "GIT_NAMESPACE": true, "GIT_PREFIX": true, "GIT_SHALLOW_FILE": true,
+	"GIT_CONFIG": true, // the file `git config` writes to
+}
+
+// Env returns the process environment without repoEnv, so a Git command works only on the
+// repository named in its arguments. Names match in any case, as they do for Git on Windows.
+func Env() []string {
+	env := []string{}
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !repoEnv[strings.ToUpper(name)] {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
 func (m *Mirror) command(ctx context.Context, stdin io.Reader, args ...string) (*exec.Cmd, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", m.Dir}, args...)...)
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_ALL=C")
+	env := append(Env(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_ALL=C")
 	if m.AuthHeader != nil && (args[0] == "fetch" || args[0] == "ls-remote") {
 		h, err := m.AuthHeader(ctx)
 		if err != nil {
