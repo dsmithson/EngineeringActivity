@@ -110,6 +110,9 @@ func TestRemovedItemsAreIgnored(t *testing.T) {
 	s.item(16, "User Story", "Removed", 14, "release:2.0")
 	s.item(17, "Feature", "Removed", nil, "")
 	s.item(18, "User Story", "Active", 17, "release:1.0")
+	s.item(27, "Feature", "Removed", nil, "")
+	s.item(28, "User Story", "Active", 27, "release:1.0") // removed parent, one release
+	s.item(29, "User Story", "Active", 17, "release:2.0") // removed parent 17: mixed
 	s.item(19, "Feature", "Active", nil, "")
 	s.item(20, "User Story", "Removed", 19, "release:1.0") // only a removed child: no finding at all
 	// parent-out-of-scope
