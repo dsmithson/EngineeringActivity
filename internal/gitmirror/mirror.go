@@ -52,14 +52,15 @@ func (e *ErrGit) Error() string {
 var repoEnv = map[string]bool{
 	"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_COMMON_DIR": true, "GIT_INDEX_FILE": true, "GIT_OBJECT_DIRECTORY": true,
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true, "GIT_NAMESPACE": true, "GIT_PREFIX": true, "GIT_SHALLOW_FILE": true,
+	"GIT_CONFIG": true, // the file `git config` writes to
 }
 
 // Env returns the process environment without repoEnv, so a Git command works only on the
-// repository named in its arguments.
+// repository named in its arguments. Names match in any case, as they do for Git on Windows.
 func Env() []string {
 	env := []string{}
 	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); !repoEnv[name] {
+		if name, _, _ := strings.Cut(kv, "="); !repoEnv[strings.ToUpper(name)] {
 			env = append(env, kv)
 		}
 	}
