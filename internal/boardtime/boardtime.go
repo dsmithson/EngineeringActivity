@@ -5,6 +5,7 @@ package boardtime
 import (
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 	_ "time/tzdata" // zone rules for images and hosts without a zoneinfo directory
@@ -20,8 +21,10 @@ func FromEnv() (*time.Location, error) {
 		return time.UTC, nil
 	}
 	loc, err := time.LoadLocation(name)
-	// Go accepts "Local", which would mean something different on each host.
-	if err != nil || name == "Local" {
+	// "Local" (in Go) and "localtime" (a link in zoneinfo directories, whose file names can be
+	// case-insensitive) load, but mean something different on each host.
+	base := path.Base(name)
+	if err != nil || strings.EqualFold(base, "Local") || strings.EqualFold(base, "localtime") {
 		return nil, fmt.Errorf("%s: %q is not an IANA time zone name such as America/Denver or UTC", EnvVar, name)
 	}
 	return loc, nil

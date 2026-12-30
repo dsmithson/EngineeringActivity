@@ -1,6 +1,8 @@
 package boardtime
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +16,45 @@ func TestFromEnv(t *testing.T) {
 			t.Errorf("%q: got %v, %v; want %s", in, loc, err, want)
 		}
 	}
-	for _, in := range []string{"Mars/Olympus", "UTC-7", "Local", "../UTC"} {
+	for _, in := range []string{"Mars/Olympus", "UTC-7", "Local", "local", "localtime", "LocalTime", "LOCALTIME", "./localtime", "../UTC"} {
 		t.Setenv(EnvVar, in)
 		if loc, err := FromEnv(); err == nil || !strings.Contains(err.Error(), EnvVar) || !strings.Contains(err.Error(), in) {
 			t.Errorf("%q: got %v, %v; want an error naming the setting and the value", in, loc, err)
+		}
+	}
+}
+
+// The lookup finds a localtime file on some hosts only, so give it one. Go reads ZONEINFO once
+// per process, before the first lookup.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "boardtime")
+	if err != nil {
+		panic(err)
+	}
+	// The smallest valid zone file: version 1 with one zone, UTC, and its abbreviation.
+	header := "TZif" + strings.Repeat("\x00", 16+4*4) + "\x00\x00\x00\x01" + "\x00\x00\x00\x04"
+	zone := []byte(header + strings.Repeat("\x00", 6) + "UTC\x00")
+	for _, name := range localtimeNames {
+		if err := os.WriteFile(filepath.Join(dir, name), zone, 0o600); err != nil {
+			panic(err)
+		}
+	}
+	os.Setenv("ZONEINFO", dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+var localtimeNames = []string{"localtime", "LocalTime", "LOCALTIME"}
+
+func TestLocaltimeIsRejectedAlthoughItLoads(t *testing.T) {
+	for _, name := range localtimeNames {
+		if _, err := time.LoadLocation(name); err != nil {
+			t.Fatalf("the test's own zone file must load: %v", err)
+		}
+		t.Setenv(EnvVar, name)
+		if loc, err := FromEnv(); err == nil {
+			t.Errorf("%s accepted as %v", name, loc)
 		}
 	}
 }
