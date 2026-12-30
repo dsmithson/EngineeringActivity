@@ -103,7 +103,7 @@ type gitRepo struct {
 func (r *gitRepo) git(env []string, args ...string) string {
 	r.t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", r.dir, "-c", "core.autocrlf=false"}, args...)...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(gitmirror.Env(), env...)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v: %s", args, b)

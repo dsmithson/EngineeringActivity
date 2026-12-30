@@ -51,12 +51,48 @@ func newRepo(t *testing.T) *repo {
 func (r *repo) git(args ...string) string {
 	r.t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", r.dir, "-c", "core.autocrlf=false"}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Ada Author", "GIT_AUTHOR_EMAIL=Ada@Example.Test", "GIT_COMMITTER_NAME=Cy Committer", "GIT_COMMITTER_EMAIL=cy@example.test")
+	cmd.Env = append(Env(), "GIT_AUTHOR_NAME=Ada Author", "GIT_AUTHOR_EMAIL=Ada@Example.Test", "GIT_COMMITTER_NAME=Cy Committer", "GIT_COMMITTER_EMAIL=cy@example.test")
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v: %s %v", args, b, err)
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// Git hooks and `git rebase --exec` run commands with GIT_DIR and friends set. Neither the
+// test helper nor the mirror may then touch the repository those variables name.
+func TestInheritedRepositoryIsIgnored(t *testing.T) {
+	outer := newRepo(t)
+	outer.write("a.txt", "a\n")
+	outer.git("add", ".")
+	outer.git("commit", "--quiet", "-m", "outer")
+	state := func() string {
+		return outer.git("for-each-ref") + outer.git("config", "--local", "--list") + outer.git("status", "--porcelain") + outer.git("count-objects", "-v")
+	}
+	before := state()
+
+	gitDir := filepath.Join(outer.dir, ".git")
+	t.Setenv("GIT_DIR", gitDir)
+	t.Setenv("GIT_WORK_TREE", outer.dir)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(gitDir, "index"))
+	t.Setenv("GIT_OBJECT_DIRECTORY", filepath.Join(gitDir, "objects"))
+
+	inner := newRepo(t)
+	inner.write("b.txt", "b\n")
+	inner.git("add", ".")
+	inner.git("commit", "--quiet", "-m", "inner")
+	want := inner.git("rev-parse", "HEAD")
+	m := &Mirror{Dir: filepath.Join(t.TempDir(), "mirror.git"), URL: inner.dir}
+	if err := m.Fetch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tips, err := m.RefTips(context.Background())
+	if err != nil || len(tips) != 1 || tips["refs/heads/main"] != want {
+		t.Errorf("mirror tips %v (%v), want main at %s", tips, err, want)
+	}
+	if after := state(); after != before {
+		t.Errorf("the inherited repository changed:\n%s\nwas:\n%s", after, before)
+	}
 }
 
 func (r *repo) write(name, content string) {
