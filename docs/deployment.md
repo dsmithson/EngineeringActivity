@@ -246,6 +246,19 @@ activity_sync_last_outcome{outcome="failed"} == 1
 increase(activity_source_throttles_total[1h]) > 20
 ```
 
+### Time zone of the current sprint
+
+`board.timeZone` (`BOARD_TIME_ZONE`, default `UTC`) is the IANA zone, for example `America/Denver`,
+whose calendar date decides the current sprint. With UTC, a team at UTC-7 sees the next sprint from
+5 pm on the last day of the current one. The chart passes the value to the web server and to every
+collector Pod. **If you run either outside the chart, set the same value for both**; otherwise the
+board and its data quality page can disagree about the current sprint. An unknown name stops both at
+startup with an error that names the setting.
+
+The API uses a new value as soon as the web Pod restarts, the quality findings after the next
+`work_items` run. The setting is unrelated to `collector.timeZone`, which is for the CronJob
+schedule, and to the time zone selector on the activity page.
+
 ## 7. Prometheus scraping
 
 With the Prometheus Operator (for example kube-prometheus-stack), set
@@ -302,6 +315,7 @@ that user's password.
 | `web.branding.*` | Engineering / Activity / Your repositories | Header and footer text and link |
 | `postgresql.enabled`, `postgresql.storage.*` | `true`, 10Gi | Bundled database |
 | `database.*` | `activity` / 5432 / `disable` | Connection settings |
+| `board.timeZone` | `UTC` | Zone that decides the current sprint, for web and collector |
 | `collector.schedule/timeZone/suspend` | `5 * * * *` / `Etc/UTC` / false | CronJob |
 | `collector.overlap/bootstrap/reconcileEvery/reconcileWindow` | 2h / 168h / 24h / 168h | Window planning |
 | `collector.mirror.*` | 40Gi RWO, kept | Git mirror volume |

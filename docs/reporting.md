@@ -108,8 +108,11 @@ are kept). An item whose parent is missing from the payload has `pin: false`.
 - `tags` are `[key, value]` pairs (key lowercase) or `[null, tag]` for plain tags, one entry per
   distinct pair, so `release:3.2.0` and `release: 3.2.0` on one item appear once. `uses` and `count`
   are numbers of distinct items, never tag rows. An item can have several values for one key.
-- `iterations.current` is the deepest node with both dates that contains today (UTC); otherwise the
-  dated node that started most recently; otherwise `null`.
+- `iterations.current` is the deepest node with both dates that contains today in the zone
+  `BOARD_TIME_ZONE` (default UTC); otherwise the dated node that started most recently; otherwise `null`.
+  The collector's `no-release-current-iteration` rule uses the same setting, so give the web server
+  and the collector the same value. Findings change on the first `work_items` run after local
+  midnight, a little after the API does.
 - `itemUrlBase` is built from `AZURE_DEVOPS_URL` (or `AZURE_DEVOPS_ORG`) and the snapshot's project;
   nothing else about the Azure DevOps environment is exposed.
 
@@ -151,8 +154,8 @@ Pages must not assume that every rule id they meet is in `rules`:
 Responses carry `Cache-Control: private, no-cache` and a weak `ETag` of the form
 `W/"<version>-<removed>-<gone>-<fingerprint>-<build>"`. The version is `work_item_snapshot_version`,
 which the collector raises whenever a snapshot row changes. The fingerprint is a hash of everything the
-payload shows (parent, tags, state, assignee, iteration, vocabularies, the flags and the date used for
-`iterations.current`), so a parent-only change, which leaves revision, changed date and row count
+payload shows (parent, tags, state, assignee, iteration, vocabularies, the flags, `BOARD_TIME_ZONE`
+and the current date there), so a parent-only change, which leaves revision, changed date and row count
 alone, still changes the tag. The last part hashes the app version and the Azure DevOps link
 configuration, so an upgrade or turning links on invalidates cached copies. The quality tag also
 covers the findings, the counts, the app version and the rule text. Send `If-None-Match` to get `304`
