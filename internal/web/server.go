@@ -33,6 +33,10 @@ type Reader interface {
 	Metrics(ctx context.Context) (store.MetricsSnapshot, error)
 	WorkAreas(ctx context.Context) ([]store.WorkArea, error)
 	AreaActivity(ctx context.Context, q store.ActivityQuery) (map[time.Time]map[string]store.AreaValue, error)
+	WorkItems(ctx context.Context, o store.WorkItemsOptions) (store.WorkItemsData, error)
+	WorkItemsTag(ctx context.Context, o store.WorkItemsOptions) (string, error)
+	Quality(ctx context.Context) (store.QualityData, error)
+	QualityTag(ctx context.Context) (string, error)
 }
 
 type Server struct {
@@ -44,6 +48,11 @@ type Server struct {
 	Now                func() time.Time
 	Branding           Branding
 	Version            string
+	// AzureDevOpsURL is the organization URL (https://dev.azure.com/<org>) used to build card
+	// links. Empty disables links.
+	AzureDevOpsURL string
+	// Rules supplies data-quality rule metadata; nil until the quality engine is wired in.
+	Rules RuleCatalog
 }
 
 // Branding is the display text and outbound link shown in the page header. It is
@@ -108,6 +117,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/identities", s.identities)
 	mux.HandleFunc("GET /api/v1/status", s.status)
 	mux.HandleFunc("GET /api/v1/groups", s.groups)
+	mux.HandleFunc("GET /api/v1/work-items", s.workItems)
+	mux.HandleFunc("GET /api/v1/work-items/quality", s.quality)
 	mux.HandleFunc("GET /api/v1/repositories", s.repositories)
 	mux.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, struct {

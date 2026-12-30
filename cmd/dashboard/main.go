@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -77,7 +78,11 @@ func run() error {
 	if err := validateDemoBind(addr, demo, user, allowAnonymous); err != nil {
 		return err
 	}
-	app := &web.Server{Demo: demo, Username: user, Password: password, Log: log, Version: version, Branding: web.Branding{
+	adoURL := os.Getenv("AZURE_DEVOPS_URL")
+	if adoURL == "" && os.Getenv("AZURE_DEVOPS_ORG") != "" {
+		adoURL = "https://dev.azure.com/" + url.PathEscape(os.Getenv("AZURE_DEVOPS_ORG"))
+	}
+	app := &web.Server{Demo: demo, AzureDevOpsURL: adoURL, Username: user, Password: password, Log: log, Version: version, Branding: web.Branding{
 		Organization: os.Getenv("BRAND_ORGANIZATION"),
 		Team:         os.Getenv("BRAND_TEAM"),
 		Scope:        os.Getenv("BRAND_SCOPE"),

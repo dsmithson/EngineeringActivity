@@ -56,6 +56,11 @@ type fakeReader struct {
 	lastQuery  store.ActivityQuery
 	sources    []store.SourceStatus
 	snapshot   store.MetricsSnapshot
+	items      store.WorkItemsData
+	quality    store.QualityData
+	tag        string
+	itemsErr   error
+	itemReads  int
 }
 
 func (f *fakeReader) Ping(context.Context) error { return f.err }
@@ -368,3 +373,18 @@ func TestCollectedRangeIgnoresWorkItemsSource(t *testing.T) {
 		}
 	}
 }
+
+func (f *fakeReader) WorkItems(context.Context, store.WorkItemsOptions) (store.WorkItemsData, error) {
+	f.itemReads++
+	if f.itemsErr != nil {
+		return store.WorkItemsData{}, f.itemsErr
+	}
+	return f.items, nil
+}
+func (f *fakeReader) WorkItemsTag(context.Context, store.WorkItemsOptions) (string, error) {
+	return f.tag, f.itemsErr
+}
+func (f *fakeReader) Quality(context.Context) (store.QualityData, error) {
+	return f.quality, f.itemsErr
+}
+func (f *fakeReader) QualityTag(context.Context) (string, error) { return f.tag, f.itemsErr }
