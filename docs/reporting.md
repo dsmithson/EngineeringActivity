@@ -65,6 +65,93 @@ WHERE t.tag_key = 'release' AND s.gone_at IS NULL AND s.state_category <> 'Remov
 GROUP BY 1 ORDER BY 1;
 ```
 
+## Work item API
+
+Two read-only endpoints serve the tag board, constellation and quality pages. They sit behind
+the same Basic authentication and Content-Security-Policy as the rest of the API. Both are
+`GET`, return JSON, and in demo mode return an empty graph with `"dataset": "demo"`.
+
+### `GET /api/v1/work-items`
+
+Query: `removed=1` includes items whose state category is `Removed`; `gone=1` includes items
+deleted from or no longer listed in the project (each such item has `"gone": "deleted"` or
+`"not_listed"`). Any other value of either is a 400.
+
+The browser computes percentages from the whole graph, so nothing else is ever left out:
+without the flags only Removed and gone items are missing, and `omitted` says how many.
+`truncated` is true only when the cap of 50,000 items cut the set (the newest by changed date
+are kept). An item whose parent is missing from the payload has `pin: false`.
+
+```jsonc
+{
+  "dataset": "fixture", "project": "FIXTURE",
+  "itemUrlBase": "https://dev.azure.com/example-org/FIXTURE/_workitems/edit/",  // append the id; "" = no links configured
+  "asOf": "2026-12-30T18:00:00Z",
+  "asOfSource": "collector",     // last successful work_items run; "snapshot" = newest row update (no checkpoint, e.g. dev-seed)
+  "truncated": false, "omitted": {"removed": 16, "gone": 2},
+  "types": [{"name": "Feature", "level": "feature", "states": [{"name": "New", "category": "Proposed", "color": "b2b2b2"}]}],
+  "levels": {"feature": ["Feature"], "story": ["User Story", "Bug"], "task": ["Task"]},
+  "people": [{"id": "fixture:ada", "name": "Ada Fixture (Dev)", "isService": false}],
+  "iterations": {"current": "FIXTURE\\Release 3.2\\Sprint 7",
+                 "nodes": [{"path": "...", "name": "Sprint 7", "depth": 2, "start": "2026-12-24", "finish": "2027-01-06"}]},
+  "areaPaths": ["FIXTURE\\Console"],
+  "tagKeys": [{"key": "release", "uses": 446, "values": [{"value": "3.1.0", "count": 219}]}],
+  "plainTags": [{"tag": "hotfix", "count": 12}],
+  "items": [{"id": 502101, "t": 1, "title": "...", "st": "Active", "a": 0, "p": 501101, "pin": true,
+             "it": 7, "ap": 0, "pri": 2, "ch": "2026-12-01T10:00:00Z", "tags": [["release", "3.2.0"], [null, "hotfix"]]}]
+}
+```
+
+- `t`, `a`, `it`, `ap` index `types`, `people`, `iterations.nodes` and `areaPaths`; `-1` means none
+  (unassigned, no iteration, no area path). `a` follows identity merges.
+- A state the vocabulary does not list is added with category `Unknown`; an iteration path that is
+  not in the tree gets a node without dates.
+- `tags` are `[key, value]` pairs (key lowercase) or `[null, tag]` for plain tags, one entry per
+  distinct pair, so `release:3.2.0` and `release: 3.2.0` on one item appear once. `uses` and `count`
+  are numbers of distinct items, never tag rows. An item can have several values for one key.
+- `iterations.current` is the deepest node with both dates that contains today (UTC); otherwise the
+  dated node that started most recently; otherwise `null`.
+- `itemUrlBase` is built from `AZURE_DEVOPS_URL` (or `AZURE_DEVOPS_ORG`) and the snapshot's project;
+  nothing else about the Azure DevOps environment is exposed.
+
+### `GET /api/v1/work-items/quality`
+
+Open findings, findings resolved in the last 90 days, headline counts and the rules. Findings carry
+ids only; join titles from `/api/v1/work-items?gone=1`.
+
+```jsonc
+{ "dataset": "fixture", "asOf": "...", "asOfSource": "snapshot",
+  "rulesAvailable": false,
+  "rules": [{"id": "hierarchy-skip", "severity": null, "title": null, "description": null, "count": 2}],
+  "findings": [{"rule": "hierarchy-skip", "id": 509024, "detail": {"parent": 501205}, "firstSeen": "2026-12-24T18:00:00Z"}],
+  "recentlyResolved": [{"rule": "...", "id": 1, "detail": {}, "firstSeen": "...", "resolvedAt": "..."}],
+  "stats": {"items": 564, "removed": 16, "gone": 2, "bugsWithoutParent": 18} }
+```
+
+`rulesAvailable` is `false` until the quality engine supplies rule metadata: `rules` then lists only
+the rule ids found in findings, with `severity`, `title` and `description` null. When available, it
+lists every rule (including those with `count` 0) with its text.
+
+### Caching and compression
+
+Responses carry `Cache-Control: private, no-cache` and a weak `ETag` of the form
+`W/"<version>-<removed>-<gone>-<fingerprint>"`. The version is `work_item_snapshot_version`, which
+the collector raises whenever a snapshot row changes. The fingerprint is a hash of everything the
+payload shows (parent, tags, state, assignee, iteration, vocabularies, the flags and the date used for
+`iterations.current`), so a parent-only change, which leaves revision, changed date and row count
+alone, still changes the tag. Send `If-None-Match` to get `304` with no body when nothing changed.
+`asOf` is not part of the tag. Bodies are gzipped when `Accept-Encoding` allows it; the other
+endpoints are not compressed.
+
+```bash
+curl -s -u "$USER:$PASS" -H 'Accept-Encoding: gzip' --compressed -D - http://localhost:8080/api/v1/work-items | head -20
+curl -s -u "$USER:$PASS" -H 'If-None-Match: W/"12-16-2-0b3e7d9d4e0c316ab337"' -o /dev/null -w '%{http_code}\n' http://localhost:8080/api/v1/work-items
+curl -s -u "$USER:$PASS" 'http://localhost:8080/api/v1/work-items?removed=1&gone=1' | jq '.items | length'
+```
+
+Sample responses from the dev-seed data are in `tests/fixtures/work-items.json` and
+`tests/fixtures/work-items-quality.json`.
+
 ## Semantics
 
 - Timestamps are `timestamptz` UTC instants. Commit time is the committer timestamp (author time is also stored).
