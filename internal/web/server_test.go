@@ -384,7 +384,7 @@ func (f *fakeReader) WorkItems(context.Context, store.WorkItemsOptions) (store.W
 func (f *fakeReader) WorkItemsTag(context.Context, store.WorkItemsOptions) (string, error) {
 	return f.tag, f.itemsErr
 }
-func (f *fakeReader) Quality(context.Context) (store.QualityData, error) {
+func (f *fakeReader) Quality(context.Context, store.WorkItemsOptions) (store.QualityData, error) {
 	return f.quality, f.itemsErr
 }
-func (f *fakeReader) QualityTag(context.Context) (string, error) { return f.tag, f.itemsErr }
+func (f *fakeReader) QualityTag(context.Context, store.WorkItemsOptions) (string, error) { return f.tag, f.itemsErr }

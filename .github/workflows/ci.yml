@@ -82,7 +82,7 @@ jobs:
       - name: Integration tests
         env:
           TEST_DATABASE_URL: postgres://activity:ci@127.0.0.1:5432/activity?sslmode=disable
-        run: go test -count=1 ./internal/collector/... ./internal/store/...
+        run: go test -count=1 -p 1 ./internal/collector/... ./internal/store/...
       # The quality rule tests need the board fixtures (dev-seed), which the database above must
       # not have, and the collector tests truncate the snapshot tables. So they get their own database.
       - name: Create a second database with the dev-seed fixtures

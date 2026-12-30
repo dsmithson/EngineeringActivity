@@ -35,8 +35,8 @@ type Reader interface {
 	AreaActivity(ctx context.Context, q store.ActivityQuery) (map[time.Time]map[string]store.AreaValue, error)
 	WorkItems(ctx context.Context, o store.WorkItemsOptions) (store.WorkItemsData, error)
 	WorkItemsTag(ctx context.Context, o store.WorkItemsOptions) (string, error)
-	Quality(ctx context.Context) (store.QualityData, error)
-	QualityTag(ctx context.Context) (string, error)
+	Quality(ctx context.Context, o store.WorkItemsOptions) (store.QualityData, error)
+	QualityTag(ctx context.Context, o store.WorkItemsOptions) (string, error)
 }
 
 type Server struct {

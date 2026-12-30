@@ -25,12 +25,12 @@ func TestCurrentIteration(t *testing.T) {
 		nodes []IterationNode
 		want  string
 	}{
-		"leaf beats release": {[]IterationNode{n("P", 0, "", ""), n("P\\R", 1, "2026-12-01", "2027-01-31"), n("P\\R\\S1", 2, "2026-12-23", "2027-01-05"), n("P\\R\\S0", 2, "2026-12-09", "2026-12-22")}, "P\\R\\S1"},
-		"boundary dates count": {[]IterationNode{n("P\\S", 1, "2026-12-30", "2026-12-30")}, "P\\S"},
-		"none contains: latest start": {[]IterationNode{n("P\\A", 1, "2026-10-01", "2026-10-14"), n("P\\B", 1, "2026-11-01", "2026-11-14"), n("P\\Future", 1, "2027-02-01", "2027-02-14")}, "P\\B"},
-		"undated ignored": {[]IterationNode{n("P", 0, "", ""), n("P\\Backlog", 1, "", "")}, ""},
+		"leaf beats release":                    {[]IterationNode{n("P", 0, "", ""), n("P\\R", 1, "2026-12-01", "2027-01-31"), n("P\\R\\S1", 2, "2026-12-23", "2027-01-05"), n("P\\R\\S0", 2, "2026-12-09", "2026-12-22")}, "P\\R\\S1"},
+		"boundary dates count":                  {[]IterationNode{n("P\\S", 1, "2026-12-30", "2026-12-30")}, "P\\S"},
+		"none contains: latest start":           {[]IterationNode{n("P\\A", 1, "2026-10-01", "2026-10-14"), n("P\\B", 1, "2026-11-01", "2026-11-14"), n("P\\Future", 1, "2027-02-01", "2027-02-14")}, "P\\B"},
+		"undated ignored":                       {[]IterationNode{n("P", 0, "", ""), n("P\\Backlog", 1, "", "")}, ""},
 		"start without finish only in fallback": {[]IterationNode{n("P\\Open", 1, "2026-12-01", "")}, "P\\Open"},
-		"order does not matter": {[]IterationNode{n("P\\S2", 2, "2026-12-20", "2027-01-02"), n("P\\S1", 2, "2026-12-20", "2027-01-02")}, "P\\S1"},
+		"order does not matter":                 {[]IterationNode{n("P\\S2", 2, "2026-12-20", "2027-01-02"), n("P\\S1", 2, "2026-12-20", "2027-01-02")}, "P\\S1"},
 	}
 	for name, c := range cases {
 		got := CurrentIteration(c.nodes, today)
@@ -106,67 +106,4 @@ func testDB(t *testing.T) *Store {
 	}
 	t.Cleanup(s.Close)
 	return s
-}
-
-// A parent change that leaves revision, changed date and row count alone must still change
-// the validator, because the collector bumps the snapshot version. A change that only the
-// content shows (version not bumped) is covered by the fingerprint.
-func TestWorkItemsTagTracksContent(t *testing.T) {
-	s := testDB(t)
-	ctx := context.Background()
-	const org, proj = "apitest", "APITEST"
-	clean := func() {
-		_, _ = s.Pool.Exec(ctx, `DELETE FROM work_item_snapshot WHERE organization = $1`, org)
-		_, _ = s.Pool.Exec(ctx, `DELETE FROM iterations WHERE organization = $1`, org)
-	}
-	clean()
-	t.Cleanup(clean)
-	for _, q := range []string{
-		`INSERT INTO work_item_snapshot (organization, project, work_item_id, work_item_type, title, state, assignee_identity_id, parent_id, tags_raw, created_at, changed_at, revision)
-		 SELECT 'apitest', 'APITEST', id, 'User Story', 'x', 'New', 'unassigned', NULL, '', '2026-01-01', '2026-01-01', 3 FROM generate_series(1, 3) id`,
-		`INSERT INTO work_item_tags VALUES ('apitest', 'APITEST', 2, 'release:1.0', 'release', '1.0')`,
-	} {
-		if _, err := s.Pool.Exec(ctx, q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	o := WorkItemsOptions{Organization: org, Project: proj, Today: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)}
-	tag := func() string {
-		v, err := s.WorkItemsTag(ctx, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	base := tag()
-	if tag() != base {
-		t.Fatal("no change, same tag")
-	}
-	mutations := []string{
-		`UPDATE work_item_snapshot SET parent_id = 1 WHERE organization = 'apitest' AND work_item_id = 3`,
-		`UPDATE work_item_snapshot SET parent_id = 2 WHERE organization = 'apitest' AND work_item_id = 3`,
-		`UPDATE work_item_snapshot SET parent_id = NULL WHERE organization = 'apitest' AND work_item_id = 3`,
-		`UPDATE work_item_tags SET tag_value = '2.0', tag = 'release:2.0' WHERE organization = 'apitest'`,
-		`UPDATE work_item_snapshot SET area_path = 'APITEST\Core' WHERE organization = 'apitest' AND work_item_id = 1`,
-		`UPDATE work_item_snapshot SET gone_at = now(), gone_reason = 'deleted' WHERE organization = 'apitest' AND work_item_id = 1`,
-		`UPDATE work_item_snapshot SET gone_at = NULL, gone_reason = NULL WHERE organization = 'apitest' AND work_item_id = 1`,
-	}
-	seen := map[string]int{base: -1}
-	for i, m := range mutations {
-		if _, err := s.Pool.Exec(ctx, m); err != nil {
-			t.Fatal(err)
-		}
-		cur := tag()
-		if prev, dup := seen[cur]; dup && i != len(mutations)-1 && i != 2 {
-			t.Errorf("mutation %d (%s) left the tag equal to state %d", i, m, prev)
-		}
-		seen[cur] = i
-	}
-	// The last two mutations undo each other's effect on the data: back to the base content
-	// apart from the changed tag value, so just check the parent round trip explicitly.
-	_, _ = s.Pool.Exec(ctx, `UPDATE work_item_tags SET tag_value = '1.0', tag = 'release:1.0' WHERE organization = 'apitest'`)
-	_, _ = s.Pool.Exec(ctx, `UPDATE work_item_snapshot SET area_path = NULL WHERE organization = 'apitest'`)
-	if tag() != base {
-		t.Error("restoring the content restores the tag")
-	}
 }

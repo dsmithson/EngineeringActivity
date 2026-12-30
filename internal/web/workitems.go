@@ -145,6 +145,8 @@ func (s *Server) workItems(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusServiceUnavailable, "Unable to read work items", err)
 		return
 	}
+	// The payload also depends on the build (new fields) and on the link configuration.
+	tag += "-" + shortTag(s.Version, s.AzureDevOpsURL)
 	if notModified(w, r, tag) {
 		return
 	}
@@ -168,19 +170,21 @@ func (s *Server) quality(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	tag, err := s.DB.QualityTag(ctx)
+	tag, err := s.DB.QualityTag(ctx, store.WorkItemsOptions{})
 	if err != nil {
 		s.fail(w, r, http.StatusServiceUnavailable, "Unable to read data quality", err)
 		return
 	}
+	// The payload depends on the build, and rule text can change with a release without a
+	// snapshot change.
+	tag += "-" + shortTag(s.Version)
 	if s.Rules != nil {
-		// Rule text can change with a release without a snapshot change.
 		tag += "-" + ruleFingerprint(s.Rules.Rules())
 	}
 	if notModified(w, r, tag) {
 		return
 	}
-	data, err := s.DB.Quality(ctx)
+	data, err := s.DB.Quality(ctx, store.WorkItemsOptions{})
 	if err != nil {
 		s.fail(w, r, http.StatusServiceUnavailable, "Unable to read data quality", err)
 		return
@@ -214,8 +218,18 @@ func (s *Server) quality(w http.ResponseWriter, r *http.Request) {
 	writeCached(w, r, tag, resp)
 }
 
+// shortTag hashes configuration into a short ETag component.
+func shortTag(parts ...string) string {
+	b, _ := json.Marshal(parts)
+	return ruleFingerprintBytes(b)[:10]
+}
+
 func ruleFingerprint(rules []RuleInfo) string {
 	b, _ := json.Marshal(rules)
+	return ruleFingerprintBytes(b)
+}
+
+func ruleFingerprintBytes(b []byte) string {
 	var h uint64 = 14695981039346656037
 	for _, c := range b {
 		h = (h ^ uint64(c)) * 1099511628211

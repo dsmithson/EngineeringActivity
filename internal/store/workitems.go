@@ -54,8 +54,6 @@ func (o WorkItemsOptions) today() string {
 // adds (dataset, itemUrlBase). Field names are the API contract.
 type WorkItemsData struct {
 	Project    string              `json:"project"`
-	AsOf       *time.Time          `json:"asOf"`
-	AsOfSource string              `json:"asOfSource"` // "collector" (last successful run) or "snapshot" (newest row update)
 	Truncated  bool                `json:"truncated"`
 	Omitted    OmittedWorkItems    `json:"omitted"`
 	Types      []WorkItemType      `json:"types"`
@@ -172,8 +170,6 @@ type workItemInput struct {
 	nodes   []IterationNode
 	people  map[string]WorkItemPerson
 	omitted OmittedWorkItems
-	asOf    *time.Time
-	asOfSrc string
 	limit   int
 	today   string
 	project string
@@ -234,7 +230,7 @@ func CurrentIteration(nodes []IterationNode, today string) *string {
 func buildWorkItems(in workItemInput) WorkItemsData {
 	out := WorkItemsData{Levels: map[string][]string{"feature": {"Feature"}, "story": {"User Story", "Bug"}, "task": {"Task"}},
 		People: []WorkItemPerson{}, AreaPaths: []string{}, TagKeys: []TagKeySummary{}, PlainTags: []PlainTagSummary{}, Items: []WorkItem{},
-		Project: in.project, Omitted: in.omitted, AsOf: in.asOf, AsOfSource: in.asOfSrc}
+		Project: in.project, Omitted: in.omitted}
 	rows := in.rows
 	if len(rows) > in.limit {
 		rows = rows[:in.limit] // newest first, so the oldest go
@@ -506,7 +502,7 @@ const stateJoin = `LEFT JOIN work_item_type_states st ON st.organization = s.org
 // the collector's snapshot version and a fingerprint of every field the payload shows
 // (parent, tags, state, assignee, iteration, vocabularies), so a change that leaves the
 // revision, changed date and row count alone, such as a new parent, still changes it. Only
-// the time of the last successful run (asOf) is left out, so an idle collector does not
+// the time of the last successful run is left out, so an idle collector does not
 // invalidate caches; the status endpoint carries that.
 func (s *Store) WorkItemsTag(ctx context.Context, o WorkItemsOptions) (string, error) {
 	var tag string
@@ -528,13 +524,13 @@ func (s *Store) WorkItemsTag(ctx context.Context, o WorkItemsOptions) (string, e
 		err = tx.QueryRow(ctx, `SELECT
 			count(*) FILTER (WHERE s.gone_at IS NOT NULL AND NOT $3),
 			count(*) FILTER (WHERE NOT (s.gone_at IS NOT NULL AND NOT $3) AND coalesce(st.category, '') = 'Removed' AND NOT $4),
-			coalesce(sum(hashtextextended(concat_ws(E'\x1f', s.work_item_id, s.work_item_type, s.title, s.state, coalesce(im.canonical_identity_id, s.assignee_identity_id),
-				i.display_name, i.is_service, s.parent_id, s.iteration_path, s.area_path, s.priority, s.changed_at, s.gone_reason, coalesce(st.category, '')), 0)), 0)::text,
-			(SELECT coalesce(sum(hashtextextended(concat_ws(E'\x1f', t.work_item_id, t.tag, t.tag_key, t.tag_value), 0)), 0)::text
+			coalesce(sum(hashtextextended(jsonb_build_array(s.work_item_id, s.work_item_type, s.title, s.state, coalesce(im.canonical_identity_id, s.assignee_identity_id),
+				i.display_name, i.is_service, s.parent_id, s.iteration_path, s.area_path, s.priority, s.changed_at, s.gone_reason, coalesce(st.category, ''))::text, 0)), 0)::text,
+			(SELECT coalesce(sum(hashtextextended(jsonb_build_array(t.work_item_id, t.tag, t.tag_key, t.tag_value)::text, 0)), 0)::text
 				FROM work_item_tags t WHERE t.organization = $1 AND t.project = $2),
-			(SELECT coalesce(sum(hashtextextended(concat_ws(E'\x1f', v.work_item_type, v.state, v.category, v.color, v.sort_order), 0)), 0)::text
+			(SELECT coalesce(sum(hashtextextended(jsonb_build_array(v.work_item_type, v.state, v.category, v.color, v.sort_order)::text, 0)), 0)::text
 				FROM work_item_type_states v WHERE v.organization = $1 AND v.project = $2)
-			|| '/' || (SELECT coalesce(sum(hashtextextended(concat_ws(E'\x1f', n.path, n.depth, n.start_date, n.finish_date), 0)), 0)::text
+			|| '/' || (SELECT coalesce(sum(hashtextextended(jsonb_build_array(n.path, n.depth, n.start_date, n.finish_date)::text, 0)), 0)::text
 				FROM iterations n WHERE n.organization = $1 AND n.project = $2)
 			FROM work_item_snapshot s `+stateJoin+`
 			LEFT JOIN identity_merges im ON im.identity_id = s.assignee_identity_id
@@ -544,7 +540,7 @@ func (s *Store) WorkItemsTag(ctx context.Context, o WorkItemsOptions) (string, e
 			return err
 		}
 		flags := fmt.Sprintf("r%t g%t l%d", o.IncludeRemoved, o.IncludeGone, o.limit())
-		tag = fmt.Sprintf("%s-%d-%d-%s", version, removed, gone, shortHash(flags, o.today(), items, tags, vocab))
+		tag = fmt.Sprintf("%s-%d-%d-%s", version, removed, gone, shortHash(flags, org, project, o.today(), items, tags, vocab))
 		return nil
 	})
 	return tag, err
@@ -675,28 +671,7 @@ func loadWorkItems(ctx context.Context, tx pgx.Tx, org, project string, o WorkIt
 	if err := prows.Err(); err != nil {
 		return err
 	}
-	in.asOf, in.asOfSrc, err = snapshotAsOf(ctx, tx, org, project)
-	return err
-}
-
-// snapshotAsOf is when the data was last confirmed: the work_items checkpoint's last success,
-// or, where there is none (fixture data, a run that never finished), the newest row update.
-func snapshotAsOf(ctx context.Context, tx pgx.Tx, org, project string) (*time.Time, string, error) {
-	var t *time.Time
-	err := tx.QueryRow(ctx, `SELECT max(last_success_at) FROM sync_checkpoints WHERE source = 'work_items'`).Scan(&t)
-	if err != nil {
-		return nil, "", err
-	}
-	if t != nil {
-		u := t.UTC().Truncate(time.Second)
-		return &u, "collector", nil
-	}
-	err = tx.QueryRow(ctx, `SELECT max(updated_at) FROM work_item_snapshot WHERE organization = $1 AND project = $2`, org, project).Scan(&t)
-	if err != nil || t == nil {
-		return nil, "", err
-	}
-	u := t.UTC().Truncate(time.Second)
-	return &u, "snapshot", nil
+	return nil
 }
 
 // Finding is one data-quality finding. Detail is rule-specific JSON, passed through as stored.
@@ -710,11 +685,9 @@ type Finding struct {
 
 // QualityData is the payload of GET /api/v1/work-items/quality apart from rule metadata.
 type QualityData struct {
-	AsOf       *time.Time   `json:"asOf"`
-	AsOfSource string       `json:"asOfSource"`
-	Findings   []Finding    `json:"findings"`
-	Resolved   []Finding    `json:"recentlyResolved"`
-	Stats      QualityStats `json:"stats"`
+	Findings []Finding    `json:"findings"`
+	Resolved []Finding    `json:"recentlyResolved"`
+	Stats    QualityStats `json:"stats"`
 }
 
 type QualityStats struct {
@@ -728,14 +701,14 @@ type QualityStats struct {
 const ResolvedFindingDays = 90
 
 // QualityTag is the validator for Quality: the snapshot version and a fingerprint of the findings and counts.
-func (s *Store) QualityTag(ctx context.Context) (string, error) {
+func (s *Store) QualityTag(ctx context.Context, o WorkItemsOptions) (string, error) {
 	var tag string
 	err := s.readTx(ctx, func(tx pgx.Tx) error {
 		version, err := snapshotVersion(ctx, tx)
 		if err != nil {
 			return err
 		}
-		org, project, found, err := workItemScope(ctx, tx, WorkItemsOptions{})
+		org, project, found, err := workItemScope(ctx, tx, o)
 		if err != nil || !found {
 			tag = version + "-empty"
 			return err
@@ -743,7 +716,7 @@ func (s *Store) QualityTag(ctx context.Context) (string, error) {
 		var open, resolved int
 		var fp, stats string
 		err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE resolved_at IS NULL), count(*) FILTER (WHERE resolved_at IS NOT NULL),
-				coalesce(sum(hashtextextended(concat_ws(E'\x1f', rule_id, work_item_id, detail::text, first_seen_at, resolved_at), 0)), 0)::text
+				coalesce(sum(hashtextextended(jsonb_build_array(rule_id, work_item_id, detail, first_seen_at, resolved_at)::text, 0)), 0)::text
 			FROM work_item_findings WHERE organization = $1 AND project = $2
 				AND (resolved_at IS NULL OR resolved_at > now() - make_interval(days => $3))`, org, project, ResolvedFindingDays).Scan(&open, &resolved, &fp)
 		if err != nil {
@@ -771,10 +744,10 @@ func qualityStats(ctx context.Context, tx pgx.Tx, org, project string) (QualityS
 }
 
 // Quality reads open findings, recently resolved ones and the headline counts.
-func (s *Store) Quality(ctx context.Context) (QualityData, error) {
+func (s *Store) Quality(ctx context.Context, o WorkItemsOptions) (QualityData, error) {
 	out := QualityData{Findings: []Finding{}, Resolved: []Finding{}}
 	err := s.readTx(ctx, func(tx pgx.Tx) error {
-		org, project, found, err := workItemScope(ctx, tx, WorkItemsOptions{})
+		org, project, found, err := workItemScope(ctx, tx, o)
 		if err != nil || !found {
 			return err
 		}
@@ -805,8 +778,7 @@ func (s *Store) Quality(ctx context.Context) (QualityData, error) {
 		if out.Stats, err = qualityStats(ctx, tx, org, project); err != nil {
 			return err
 		}
-		out.AsOf, out.AsOfSource, err = snapshotAsOf(ctx, tx, org, project)
-		return err
+		return nil
 	})
 	return out, err
 }
