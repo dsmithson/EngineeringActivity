@@ -82,7 +82,11 @@ func run() error {
 	if adoURL == "" && os.Getenv("AZURE_DEVOPS_ORG") != "" {
 		adoURL = "https://dev.azure.com/" + url.PathEscape(os.Getenv("AZURE_DEVOPS_ORG"))
 	}
-	app := &web.Server{Demo: demo, AzureDevOpsURL: adoURL, Username: user, Password: password, Log: log, Version: version, Branding: web.Branding{
+	rules, err := web.QualityCatalog()
+	if err != nil {
+		return fmt.Errorf("load data quality rules: %w", err)
+	}
+	app := &web.Server{Demo: demo, AzureDevOpsURL: adoURL, Rules: rules, Username: user, Password: password, Log: log, Version: version, Branding: web.Branding{
 		Organization: os.Getenv("BRAND_ORGANIZATION"),
 		Team:         os.Getenv("BRAND_TEAM"),
 		Scope:        os.Getenv("BRAND_SCOPE"),

@@ -126,9 +126,12 @@ ids only; join titles from `/api/v1/work-items?gone=1`.
   "stats": {"items": 564, "removed": 16, "gone": 2, "bugsWithoutParent": 18} }
 ```
 
-`rulesAvailable` is `false` until the quality engine supplies rule metadata: `rules` then lists only
-the rule ids found in findings, with `severity`, `title` and `description` null. When available, it
-lists every rule (including those with `count` 0) with its text.
+`rules` lists every embedded data-quality rule (`internal/quality/rules/*.sql`), errors first, then
+warnings, then info, each by id, with its severity, title and description (which says what to change) and
+the number of open findings, 0 included. A finding whose rule this build does not know, for example one
+left by a newer release, is still listed in `findings` and appears in `rules` with only its id and count
+(`severity`, `title` and `description` null). `rulesAvailable` is `false` only when no catalog is wired
+in (never in the shipped server), in which case every rule looks like that.
 
 ### Caching and compression
 

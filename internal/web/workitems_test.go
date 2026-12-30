@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dsmithson/EngineeringActivity/internal/quality"
 	"github.com/dsmithson/EngineeringActivity/internal/store"
 )
 
@@ -208,5 +209,61 @@ func TestPayloadsCarryNoAsOf(t *testing.T) {
 		if _, ok := m["asOfSource"]; ok {
 			t.Errorf("%s: asOfSource", path)
 		}
+	}
+}
+
+// Every embedded rule must reach the API with its metadata, in the engine's order, with a
+// zero count when it has no findings; a finding of a rule the build does not know must not be
+// dropped.
+func TestQualityEndpointServesEveryEmbeddedRule(t *testing.T) {
+	engine, err := quality.Rules()
+	if err != nil || len(engine) == 0 {
+		t.Fatalf("rules: %d, %v", len(engine), err)
+	}
+	catalog, err := QualityCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &fakeReader{tag: "4", quality: store.QualityData{Findings: []store.Finding{
+		{Rule: engine[0].ID, ID: 11}, {Rule: engine[0].ID, ID: 12}, {Rule: "retired-rule", ID: 13}, {Rule: "another-retired", ID: 14}}}}
+	s := &Server{DB: r, Version: "1.2.3", Rules: catalog}
+	var resp QualityResponse
+	w := do(s.Handler(), "/api/v1/work-items/quality")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if !resp.RulesAvailable || len(resp.Rules) != len(engine)+2 {
+		t.Fatalf("rules %d, want %d known plus 2 unknown", len(resp.Rules), len(engine))
+	}
+	for i, want := range engine {
+		got := resp.Rules[i]
+		if got.ID != want.ID || got.Severity == nil || *got.Severity != want.Severity || got.Title == nil || *got.Title != want.Title ||
+			got.Description == nil || *got.Description != want.Description || *got.Title == "" || *got.Description == "" {
+			t.Errorf("rule %d: %+v want %+v", i, got, want)
+		}
+		wantCount := 0
+		if i == 0 {
+			wantCount = 2
+		}
+		if got.Count != wantCount {
+			t.Errorf("%s: count %d want %d", want.ID, got.Count, wantCount)
+		}
+	}
+	tail := resp.Rules[len(engine):]
+	if tail[0].ID != "another-retired" || tail[1].ID != "retired-rule" || tail[0].Count != 1 || tail[0].Title != nil || tail[1].Severity != nil {
+		t.Errorf("unknown rules %+v", tail)
+	}
+	if len(resp.Findings) != 4 {
+		t.Errorf("findings must be passed through, got %d", len(resp.Findings))
+	}
+
+	// The rules ship with the binary: another build must not reuse a cached response.
+	tag := w.Header().Get("ETag")
+	s2 := &Server{DB: r, Version: "1.2.4", Rules: catalog}
+	if tag2 := do(s2.Handler(), "/api/v1/work-items/quality").Header().Get("ETag"); tag == tag2 {
+		t.Error("the quality ETag must change with the app version")
+	}
+	if tag3 := do((&Server{DB: r, Version: "1.2.3", Rules: catalog}).Handler(), "/api/v1/work-items/quality").Header().Get("ETag"); tag != tag3 {
+		t.Error("the same build must give the same tag")
 	}
 }
