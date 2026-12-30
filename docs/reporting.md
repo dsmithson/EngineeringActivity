@@ -86,8 +86,6 @@ are kept). An item whose parent is missing from the payload has `pin: false`.
 {
   "dataset": "fixture", "project": "FIXTURE",
   "itemUrlBase": "https://dev.azure.com/example-org/FIXTURE/_workitems/edit/",  // append the id; "" = no links configured
-  "asOf": "2026-12-30T18:00:00Z",
-  "asOfSource": "collector",     // last successful work_items run; "snapshot" = newest row update (no checkpoint, e.g. dev-seed)
   "truncated": false, "omitted": {"removed": 16, "gone": 2},
   "types": [{"name": "Feature", "level": "feature", "states": [{"name": "New", "category": "Proposed", "color": "b2b2b2"}]}],
   "levels": {"feature": ["Feature"], "story": ["User Story", "Bug"], "task": ["Task"]},
@@ -120,7 +118,7 @@ Open findings, findings resolved in the last 90 days, headline counts and the ru
 ids only; join titles from `/api/v1/work-items?gone=1`.
 
 ```jsonc
-{ "dataset": "fixture", "asOf": "...", "asOfSource": "snapshot",
+{ "dataset": "fixture",
   "rulesAvailable": false,
   "rules": [{"id": "hierarchy-skip", "severity": null, "title": null, "description": null, "count": 2}],
   "findings": [{"rule": "hierarchy-skip", "id": 509024, "detail": {"parent": 501205}, "firstSeen": "2026-12-24T18:00:00Z"}],
@@ -135,12 +133,18 @@ lists every rule (including those with `count` 0) with its text.
 ### Caching and compression
 
 Responses carry `Cache-Control: private, no-cache` and a weak `ETag` of the form
-`W/"<version>-<removed>-<gone>-<fingerprint>"`. The version is `work_item_snapshot_version`, which
-the collector raises whenever a snapshot row changes. The fingerprint is a hash of everything the
+`W/"<version>-<removed>-<gone>-<fingerprint>-<build>"`. The version is `work_item_snapshot_version`,
+which the collector raises whenever a snapshot row changes. The fingerprint is a hash of everything the
 payload shows (parent, tags, state, assignee, iteration, vocabularies, the flags and the date used for
 `iterations.current`), so a parent-only change, which leaves revision, changed date and row count
-alone, still changes the tag. Send `If-None-Match` to get `304` with no body when nothing changed.
-`asOf` is not part of the tag. Bodies are gzipped when `Accept-Encoding` allows it; the other
+alone, still changes the tag. The last part hashes the app version and the Azure DevOps link
+configuration, so an upgrade or turning links on invalidates cached copies. The quality tag also
+covers the findings, the counts, the app version and the rule text. Send `If-None-Match` to get `304`
+with no body when nothing changed.
+
+The payloads carry no freshness time, because a cached body would show a stale one. For "data as of",
+read `lastSuccess` of the `work_items` source in `/api/v1/status`, and show nothing when there is no such
+checkpoint (as with the dev-seed data). Bodies are gzipped when `Accept-Encoding` allows it; the other
 endpoints are not compressed.
 
 ```bash

@@ -32,7 +32,7 @@ func TestWorkItemsValidationAndHeaders(t *testing.T) {
 		}
 	}
 	w := do(h, "/api/v1/work-items?removed=1&gone=1")
-	if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-cache" || w.Header().Get("ETag") != `W/"7-0-0-abc"` {
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-cache" || !strings.HasPrefix(w.Header().Get("ETag"), `W/"7-0-0-abc-`) {
 		t.Fatalf("%d %v", w.Code, w.Header())
 	}
 	if w.Header().Get("Content-Security-Policy") == "" || !strings.Contains(w.Header().Get("Vary"), "Accept-Encoding") {
@@ -43,15 +43,17 @@ func TestWorkItemsValidationAndHeaders(t *testing.T) {
 func TestWorkItemsETag(t *testing.T) {
 	r := &fakeReader{tag: "7-0-0-abc", items: store.EmptyWorkItems(fixedNow)}
 	h := newServer(r).Handler()
-	w := get(h, "/api/v1/work-items", map[string]string{"If-None-Match": `W/"7-0-0-abc"`})
+	etag := get(h, "/api/v1/work-items", nil).Header().Get("ETag")
+	r.itemReads = 0
+	w := get(h, "/api/v1/work-items", map[string]string{"If-None-Match": etag})
 	if w.Code != 304 || w.Body.Len() != 0 || r.itemReads != 0 || w.Header().Get("ETag") == "" {
 		t.Fatalf("304 expected without reading items: %d reads=%d", w.Code, r.itemReads)
 	}
-	if w := get(h, "/api/v1/work-items", map[string]string{"If-None-Match": `"7-0-0-abc"`}); w.Code != 304 {
+	if w := get(h, "/api/v1/work-items", map[string]string{"If-None-Match": strings.TrimPrefix(etag, "W/")}); w.Code != 304 {
 		t.Fatal("strong form should match too")
 	}
 	r.tag = "8-0-0-abc"
-	if w := get(h, "/api/v1/work-items", map[string]string{"If-None-Match": `W/"7-0-0-abc"`}); w.Code != 200 || w.Header().Get("ETag") != `W/"8-0-0-abc"` {
+	if w := get(h, "/api/v1/work-items", map[string]string{"If-None-Match": etag}); w.Code != 200 || w.Header().Get("ETag") == etag {
 		t.Fatalf("changed tag must give 200: %d", w.Code)
 	}
 }
@@ -159,5 +161,52 @@ func TestQualityRulesHonesty(t *testing.T) {
 	s.Rules = fakeRules{{ID: "a-rule", Severity: "error", Title: "T2"}}
 	if tag2 := do(s.Handler(), "/api/v1/work-items/quality").Header().Get("ETag"); tag1 == tag2 {
 		t.Fatal("rule text changes must change the ETag")
+	}
+}
+
+// A cached response must not survive an upgrade or a change to the link configuration.
+func TestETagFollowsBuildAndLinkBase(t *testing.T) {
+	r := &fakeReader{tag: "5-0-0-abc", items: store.EmptyWorkItems(fixedNow)}
+	tags := map[string]string{}
+	for name, s := range map[string]*Server{
+		"base":          {DB: r, Version: "1.0.0", AzureDevOpsURL: ""},
+		"new version":   {DB: r, Version: "1.1.0", AzureDevOpsURL: ""},
+		"links on":      {DB: r, Version: "1.0.0", AzureDevOpsURL: "https://dev.azure.com/example-org"},
+		"other org url": {DB: r, Version: "1.0.0", AzureDevOpsURL: "https://dev.azure.com/other-org"},
+	} {
+		for _, path := range []string{"/api/v1/work-items", "/api/v1/work-items/quality"} {
+			tag := do(s.Handler(), path).Header().Get("ETag")
+			if tag == "" {
+				t.Fatal("no ETag")
+			}
+			key := name + " " + path
+			tags[key] = tag
+		}
+	}
+	for _, path := range []string{"/api/v1/work-items", "/api/v1/work-items/quality"} {
+		if tags["base "+path] == tags["new version "+path] {
+			t.Errorf("%s: the app version must change the tag", path)
+		}
+	}
+	if tags["base /api/v1/work-items"] == tags["links on /api/v1/work-items"] || tags["links on /api/v1/work-items"] == tags["other org url /api/v1/work-items"] {
+		t.Error("the link base must change the work items tag")
+	}
+	if tags["base /api/v1/work-items"] != do((&Server{DB: r, Version: "1.0.0"}).Handler(), "/api/v1/work-items").Header().Get("ETag") {
+		t.Error("same build and configuration must give the same tag")
+	}
+}
+
+func TestPayloadsCarryNoAsOf(t *testing.T) {
+	r := &fakeReader{tag: "1", items: store.EmptyWorkItems(fixedNow)}
+	h := newServer(r).Handler()
+	for _, path := range []string{"/api/v1/work-items", "/api/v1/work-items/quality"} {
+		var m map[string]any
+		_ = json.Unmarshal(do(h, path).Body.Bytes(), &m)
+		if _, ok := m["asOf"]; ok {
+			t.Errorf("%s: asOf goes stale behind a 304; pages use the status endpoint", path)
+		}
+		if _, ok := m["asOfSource"]; ok {
+			t.Errorf("%s: asOfSource", path)
+		}
 	}
 }
