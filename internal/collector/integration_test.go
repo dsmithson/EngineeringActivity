@@ -36,11 +36,12 @@ func testStore(t *testing.T) *store.Store {
 	}
 	t.Cleanup(s.Close)
 	_, err = s.Pool.Exec(ctx, `TRUNCATE commits, commit_files, git_ref_tips, pull_requests, task_events, work_items,
-		work_item_snapshot, sync_checkpoints, collection_run_sources, collection_runs, contributor_group_members, contributor_groups, identity_merges,
+		work_item_snapshot, work_item_type_states, iterations, work_item_findings, sync_checkpoints, collection_run_sources, collection_runs, contributor_group_members, contributor_groups, identity_merges,
 		identity_aliases, repositories CASCADE;
 		DELETE FROM work_area_rules WHERE priority = 5;
 		DELETE FROM identities WHERE identity_id NOT IN ('unassigned', 'unknown');
-		DELETE FROM app_metadata WHERE key = 'dataset'`)
+		DELETE FROM app_metadata WHERE key IN ('dataset', 'work_item_vocab_refreshed_at', 'work_item_snapshot_pending');
+		UPDATE app_metadata SET value = '0' WHERE key = 'work_item_snapshot_version'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +49,7 @@ func testStore(t *testing.T) *store.Store {
 }
 
 type fakeADO struct {
+	fakeBoard // the snapshot source's side; see snapshot_integration_test.go
 	repo      facts.Repository
 	states    []string
 	revisions map[int][]facts.Revision
@@ -63,10 +65,17 @@ func (f *fakeADO) Repository(context.Context, string) (facts.Repository, error) 
 	}
 	return f.repo, nil
 }
-func (f *fakeADO) WorkItemTypeStates(context.Context, string) ([]string, error) {
-	return f.states, f.failTasks
+func (f *fakeADO) WorkItemTypeStates(context.Context, string) ([]facts.WorkItemState, error) {
+	out := []facts.WorkItemState{}
+	for _, s := range f.states {
+		out = append(out, facts.WorkItemState{Name: s, Category: "InProgress", Color: "007acc"})
+	}
+	return out, f.failTasks
 }
-func (f *fakeADO) ChangedWorkItemIDs(context.Context, []string, time.Time) ([]int, error) {
+func (f *fakeADO) ChangedWorkItemIDs(_ context.Context, types []string, since time.Time) ([]int, error) {
+	if len(types) > 1 { // these tests collect one task type and several board types
+		return f.changedBoardIDs(since)
+	}
 	ids := []int{}
 	for id := range f.revisions {
 		ids = append(ids, id)
@@ -172,7 +181,7 @@ func TestCollectorEndToEnd(t *testing.T) {
 	var logs bytes.Buffer
 	mirrorDir := t.TempDir()
 	c := &Collector{
-		Config: Config{Organization: "org", Project: "proj", Repositories: []string{"Widgets"}, WorkItemTypes: []string{"Task"},
+		Config: Config{Organization: "org", Project: "proj", Repositories: []string{"Widgets"}, WorkItemTypes: []string{"Task"}, BoardWorkItemTypes: boardTypes,
 			CompletionStates: facts.ParseCompletionStates("ready for qa test build,ready to test,closed"),
 			Overlap:          2 * time.Hour, Bootstrap: 7 * 24 * time.Hour, ReconcileEvery: 24 * time.Hour, ReconcileWindow: 7 * 24 * time.Hour, Concurrency: 2},
 		ADO: fake, Store: db, Counters: &ado.Counters{},
@@ -414,7 +423,7 @@ func TestCollectorEndToEnd(t *testing.T) {
 
 	snap, err := db.Metrics(ctx)
 	// Two partial runs: the failing task source, and the repository lookup failure.
-	if err != nil || len(snap.Sources) != 3 || snap.Runs["success"] < 3 || snap.Runs["partial"] != 2 {
+	if err != nil || len(snap.Sources) != 4 || snap.Runs["success"] < 3 || snap.Runs["partial"] != 2 {
 		t.Fatalf("metrics %+v %v", snap, err)
 	}
 

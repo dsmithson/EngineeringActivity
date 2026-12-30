@@ -501,20 +501,20 @@ func (s *Store) RefreshWorkAreas(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// StartRun records a new run. It must be called while holding the collector lock, so
-// any run still marked running was interrupted (killed, OOM, node loss) and
-// is closed as failed.
-func (s *Store) StartRun(ctx context.Context, runID, mode string, started time.Time) error {
+// StartRun records a new run of a job. It must be called while holding that job's lock, so
+// any run of the same job still marked running was interrupted (killed, OOM, node loss) and
+// is closed as failed. The other job may be running right now and is left alone.
+func (s *Store) StartRun(ctx context.Context, runID, job, mode string, started time.Time) error {
 	return inTx(ctx, s, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE collection_run_sources SET outcome = 'failed', error_class = 'interrupted', finished_at = CURRENT_TIMESTAMP
-			WHERE outcome = 'running'`); err != nil {
+			WHERE outcome = 'running' AND run_id IN (SELECT run_id FROM collection_runs WHERE job = $1)`, job); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE collection_runs SET outcome = 'failed', error_class = 'interrupted', finished_at = CURRENT_TIMESTAMP
-			WHERE outcome = 'running'`); err != nil {
+			WHERE outcome = 'running' AND job = $1`, job); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO collection_runs (run_id, mode, started_at, outcome) VALUES ($1, $2, $3, 'running')`, runID, mode, started)
+		_, err := tx.Exec(ctx, `INSERT INTO collection_runs (run_id, job, mode, started_at, outcome) VALUES ($1, $2, $3, $4, 'running')`, runID, job, mode, started)
 		return err
 	})
 }

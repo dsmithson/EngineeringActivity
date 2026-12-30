@@ -75,7 +75,7 @@ func TestRunValidationBeforeConnecting(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	base := func(t *testing.T) {
 		clearCreds(t)
-		for _, k := range []string{"SYNC_OVERLAP", "SYNC_BOOTSTRAP", "RECONCILE_EVERY", "RECONCILE_WINDOW", "COLLECTOR_CONCURRENCY", "COMPLETION_STATES", "WORK_ITEM_TYPES", "AZURE_DEVOPS_REPOSITORIES", "AZURE_DEVOPS_REPOSITORY"} {
+		for _, k := range []string{"SYNC_OVERLAP", "SYNC_BOOTSTRAP", "RECONCILE_EVERY", "RECONCILE_WINDOW", "COLLECTOR_CONCURRENCY", "COMPLETION_STATES", "WORK_ITEM_TYPES", "BOARD_WORK_ITEM_TYPES", "AZURE_DEVOPS_REPOSITORIES", "AZURE_DEVOPS_REPOSITORY"} {
 			t.Setenv(k, "")
 		}
 		// Unreachable database: any test reaching the connection step would fail differently.
@@ -100,6 +100,8 @@ func TestRunValidationBeforeConnecting(t *testing.T) {
 		{"missing credentials", nil, map[string]string{"AZURE_DEVOPS_PAT": ""}, "credentials required"},
 		{"missing organization", nil, map[string]string{"AZURE_DEVOPS_ORG": ""}, "AZURE_DEVOPS_ORG and AZURE_DEVOPS_PROJECT are required"},
 		{"missing repositories", nil, map[string]string{"AZURE_DEVOPS_REPOSITORIES": ""}, "repositories, work item types"},
+		{"no repositories needed for the snapshot", []string{"--sources", "work_items"}, map[string]string{"AZURE_DEVOPS_REPOSITORIES": ""}, "connect to PostgreSQL"},
+		{"empty board types", nil, map[string]string{"BOARD_WORK_ITEM_TYPES": ","}, "BOARD_WORK_ITEM_TYPES"},
 		{"unexpected argument", []string{"go"}, nil, "unexpected argument"},
 	}
 	for _, tc := range cases {

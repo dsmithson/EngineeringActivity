@@ -25,7 +25,10 @@ import (
 	"github.com/dsmithson/EngineeringActivity/internal/store"
 )
 
-const defaultCompletionStates = "ready for qa test build,ready to test,closed"
+const (
+	defaultCompletionStates = "ready for qa test build,ready to test,closed"
+	defaultBoardTypes       = "Epic,Feature,User Story,Bug,Task"
+)
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
@@ -121,7 +124,7 @@ func run(args []string, log *slog.Logger) error {
 	to := fs.String("to", "", "end (exclusive) for window mode")
 	months := fs.Int("months", 0, "backfill shortcut: start this many months before now")
 	days := fs.Int("days", 0, "backfill shortcut: start this many days before now")
-	sources := fs.String("sources", "", "comma-separated subset of commits,pull_requests,tasks (default all)")
+	sources := fs.String("sources", "", "comma-separated subset of commits,pull_requests,tasks,work_items (default all)")
 	allowFixture := fs.Bool("allow-fixture-db", false, "permit writing live data into a database containing development fixtures")
 	deadline := fs.Duration("deadline", 0, "maximum run time (default 50m scheduled, 12h backfill)")
 	if err := fs.Parse(args); err != nil {
@@ -148,7 +151,9 @@ func run(args []string, log *slog.Logger) error {
 		}
 	}
 	for _, s := range list(*sources) {
-		if s != collector.SourceCommits && s != collector.SourcePullRequests && s != collector.SourceTasks {
+		switch s {
+		case collector.SourceCommits, collector.SourcePullRequests, collector.SourceTasks, collector.SourceWorkItems:
+		default:
 			return fmt.Errorf("unknown source %q", s)
 		}
 		req.Sources[s] = true
@@ -156,12 +161,13 @@ func run(args []string, log *slog.Logger) error {
 
 	org := os.Getenv("AZURE_DEVOPS_ORG")
 	cfg := collector.Config{
-		Organization:     org,
-		Project:          os.Getenv("AZURE_DEVOPS_PROJECT"),
-		Repositories:     list(env("AZURE_DEVOPS_REPOSITORIES", os.Getenv("AZURE_DEVOPS_REPOSITORY"))),
-		WorkItemTypes:    list(env("WORK_ITEM_TYPES", "Task")),
-		CompletionStates: facts.ParseCompletionStates(env("COMPLETION_STATES", defaultCompletionStates)),
-		AllowFixtureDB:   *allowFixture,
+		Organization:       org,
+		Project:            os.Getenv("AZURE_DEVOPS_PROJECT"),
+		Repositories:       list(env("AZURE_DEVOPS_REPOSITORIES", os.Getenv("AZURE_DEVOPS_REPOSITORY"))),
+		WorkItemTypes:      list(env("WORK_ITEM_TYPES", "Task")),
+		BoardWorkItemTypes: list(env("BOARD_WORK_ITEM_TYPES", defaultBoardTypes)),
+		CompletionStates:   facts.ParseCompletionStates(env("COMPLETION_STATES", defaultCompletionStates)),
+		AllowFixtureDB:     *allowFixture,
 	}
 	if cfg.Overlap, err = envDuration("SYNC_OVERLAP", 2*time.Hour); err != nil {
 		return err
@@ -181,7 +187,11 @@ func run(args []string, log *slog.Logger) error {
 	if cfg.Organization == "" || cfg.Project == "" {
 		return errors.New("AZURE_DEVOPS_ORG and AZURE_DEVOPS_PROJECT are required")
 	}
-	if len(cfg.Repositories) == 0 || len(cfg.CompletionStates) == 0 || len(cfg.WorkItemTypes) == 0 {
+	if len(cfg.BoardWorkItemTypes) == 0 {
+		return errors.New("BOARD_WORK_ITEM_TYPES must not be empty")
+	}
+	// A snapshot-only run reads no repositories.
+	if req.Job() == collector.JobActivity && len(cfg.Repositories) == 0 || len(cfg.CompletionStates) == 0 || len(cfg.WorkItemTypes) == 0 {
 		return errors.New("repositories, work item types, and completion states must not be empty")
 	}
 	dbURL := os.Getenv("DATABASE_URL")

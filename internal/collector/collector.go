@@ -5,6 +5,7 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -23,6 +24,14 @@ const (
 	SourceCommits      = "commits"
 	SourcePullRequests = "pull_requests"
 	SourceTasks        = "tasks"
+	SourceWorkItems    = "work_items" // current state of board work items (snapshot.go)
+)
+
+// Jobs, as recorded in collection_runs.job. A run of only the snapshot source is its own job
+// with its own lock, so it can overlap an activity run.
+const (
+	JobActivity  = "activity"
+	JobWorkItems = "work_items"
 )
 
 // Modes.
@@ -34,17 +43,20 @@ const (
 )
 
 type Config struct {
-	Organization     string
-	Project          string
-	Repositories     []string
-	WorkItemTypes    []string
-	CompletionStates facts.CompletionStates
-	Overlap          time.Duration
-	Bootstrap        time.Duration
-	ReconcileEvery   time.Duration
-	ReconcileWindow  time.Duration
-	Concurrency      int
-	AllowFixtureDB   bool
+	Organization  string
+	Project       string
+	Repositories  []string
+	WorkItemTypes []string
+	// BoardWorkItemTypes are the types in the work item snapshot. Separate from WorkItemTypes,
+	// which decides what the task charts count.
+	BoardWorkItemTypes []string
+	CompletionStates   facts.CompletionStates
+	Overlap            time.Duration
+	Bootstrap          time.Duration
+	ReconcileEvery     time.Duration
+	ReconcileWindow    time.Duration
+	Concurrency        int
+	AllowFixtureDB     bool
 }
 
 // Mirror is the Git access the collector needs; *gitmirror.Mirror implements it.
@@ -63,6 +75,9 @@ type Collector struct {
 	Counters *ado.Counters
 	Log      *slog.Logger
 	Now      func() time.Time
+	// Quality evaluates the data-quality rules after each snapshot read; nil skips them. See
+	// store.FinishSnapshot for when it runs and what it must return.
+	Quality store.QualityFunc
 }
 
 type Request struct {
@@ -72,7 +87,21 @@ type Request struct {
 	Sources map[string]bool // empty means all
 }
 
-func (r Request) wants(source string) bool { return len(r.Sources) == 0 || r.Sources[source] }
+func (r Request) wants(source string) bool {
+	if len(r.Sources) == 0 {
+		// The snapshot is current state, so re-collecting a past window has no meaning for it.
+		return source != SourceWorkItems || r.Mode != ModeWindow
+	}
+	return r.Sources[source]
+}
+
+// Job is the kind of run this request makes.
+func (r Request) Job() string {
+	if len(r.Sources) == 1 && r.Sources[SourceWorkItems] {
+		return JobWorkItems
+	}
+	return JobActivity
+}
 
 // Window is the interval a source run covers.
 type Window struct {
@@ -133,9 +162,25 @@ func (c *Collector) Run(ctx context.Context, req Request) error {
 		c.Now = time.Now
 	}
 	runID := uuid.New().String()
-	log := c.Log.With("run_id", runID, "mode", req.Mode)
+	job := req.Job()
+	log := c.Log.With("run_id", runID, "job", job, "mode", req.Mode)
 	started := c.Now().UTC()
-	release, err := c.Store.Lock(ctx)
+	if req.Mode == ModeWindow && req.Sources[SourceWorkItems] {
+		return configError{"window mode cannot collect work_items: the snapshot holds current state only"}
+	}
+	lock := c.Store.Lock
+	if job == JobWorkItems {
+		lock = c.Store.LockSnapshot
+	}
+	release, err := lock(ctx)
+	if job == JobWorkItems && errors.Is(err, store.ErrLocked) {
+		if err := c.Store.SkipRun(ctx, runID, job, req.Mode, started); err != nil {
+			return err
+		}
+		c.skipWorkItems(ctx, log, runID)
+		log.Info("collection finished", "outcome", "skipped", "sources_failed", 0, "duration_ms", c.Now().Sub(started).Milliseconds())
+		return nil
+	}
 	if err != nil {
 		log.Error("collection not started", "error_class", Classify(err))
 		return err
@@ -152,7 +197,7 @@ func (c *Collector) Run(ctx context.Context, req Request) error {
 			return err
 		}
 	}
-	if err := c.Store.StartRun(ctx, runID, req.Mode, started); err != nil {
+	if err := c.Store.StartRun(ctx, runID, job, req.Mode, started); err != nil {
 		return err
 	}
 	log.Info("collection started", "repositories", strings.Join(c.Config.Repositories, ","))
@@ -165,6 +210,9 @@ func (c *Collector) Run(ctx context.Context, req Request) error {
 		for _, name := range c.Config.Repositories {
 			results = append(results, c.collectRepository(ctx, log, runID, req, name)...)
 		}
+	}
+	if req.wants(SourceWorkItems) {
+		results = append(results, c.runWorkItems(ctx, log, runID, req))
 	}
 
 	failed := 0
@@ -197,14 +245,19 @@ type collectFunc func(ctx context.Context, w Window, r *store.RunSource) error
 func (c *Collector) runSource(ctx context.Context, log *slog.Logger, runID string, req Request, source, scope string, fn collectFunc) sourceResult {
 	res := sourceResult{RunSource: store.RunSource{Source: source, Scope: scope, StartedAt: c.Now().UTC(), Outcome: "running"}}
 	slog := log.With("source", source, "scope", scope)
-	var retries0, throttles0 int64
+	var requests0, retries0, throttles0 int64
 	if c.Counters != nil {
+		requests0 = c.Counters.Requests.Load()
 		retries0, throttles0 = c.Counters.Retries.Load(), c.Counters.Throttles.Load()
 	}
 	cp, err := c.Store.Checkpoint(ctx, source, scope)
 	var w Window
 	if err == nil {
-		w, err = PlanWindow(c.Config, req, cp, c.Now())
+		plan := PlanWindow
+		if source == SourceWorkItems {
+			plan = PlanSnapshotWindow
+		}
+		w, err = plan(c.Config, req, cp, c.Now())
 	}
 	if err == nil {
 		res.WindowStart, res.WindowEnd = &w.From, &w.To
@@ -234,6 +287,9 @@ func (c *Collector) runSource(ctx context.Context, log *slog.Logger, runID strin
 	attrs := []any{"outcome", res.Outcome, "fetched", res.Fetched, "inserted", res.Counts.Inserted, "updated", res.Counts.Updated,
 		"unchanged", res.Counts.Unchanged, "unknown_stats", res.UnknownStats, "retries", res.Retries, "throttles", res.Throttles,
 		"duration_ms", c.Now().Sub(res.StartedAt).Milliseconds()}
+	if c.Counters != nil {
+		attrs = append(attrs, "requests", c.Counters.Requests.Load()-requests0)
+	}
 	if res.WindowStart != nil {
 		attrs = append(attrs, "window_start", res.WindowStart.Format(time.RFC3339), "window_end", res.WindowEnd.Format(time.RFC3339), "reconciled", w.Reconciled)
 	}
@@ -251,13 +307,14 @@ func (c *Collector) collectTasks(ctx context.Context, w Window, r *store.RunSour
 		if err != nil {
 			return err
 		}
-		known := facts.CompletionStates{}
+		known, names := facts.CompletionStates{}, []string{}
 		for _, s := range states {
-			known[strings.ToLower(s)] = true
+			known[strings.ToLower(s.Name)] = true
+			names = append(names, s.Name)
 		}
 		for s := range c.Config.CompletionStates {
 			if !known[s] {
-				return configError{fmt.Sprintf("completion state %q is not a %s state (available: %s)", s, t, strings.Join(states, ", "))}
+				return configError{fmt.Sprintf("completion state %q is not a %s state (available: %s)", s, t, strings.Join(names, ", "))}
 			}
 		}
 	}
