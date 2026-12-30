@@ -18,8 +18,8 @@ var dbToday = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 
 // seedWorkItemDB writes a small graph in its own organization. Ids:
 //
-//	1 feature, 2 story under 1, 3 bug without parent, 4 removed bug, 5 story without parent,
-//	6 gone (deleted) task under 2, 7 removed task, 8 gone and removed task, 9 live task under gone 6.
+//	1 feature, 2 story under 1, 3 bug without parent, 4 removed bug, 5 task without parent,
+//	6 gone (deleted) task under 2, 7 removed task, 8 gone and removed task, 9 live task under gone 6, 10 live story without a parent.
 //
 // A second project in the same organization reuses ids 1 and 2 with other tags, so a tag
 // query that ignores the project shows up. It has fewer items, so the main project is the scope.
@@ -56,11 +56,12 @@ func seedWorkItemDB(t *testing.T, s *Store) {
 		 ('dbapi','DBAPI',2,'User Story','Two','Active','dbapi:b',1,'DBAPI\Release\Sprint 1','DBAPI\Core',2,'','2026-01-01','2026-01-01',3,NULL,NULL),
 		 ('dbapi','DBAPI',3,'Bug','Three','Active','unassigned',NULL,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,NULL,NULL),
 		 ('dbapi','DBAPI',4,'Bug','Four','Removed','dbapi:a',NULL,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,NULL,NULL),
-		 ('dbapi','DBAPI',5,'User Story','Five','New','dbapi:a',NULL,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,NULL,NULL),
+		 ('dbapi','DBAPI',5,'Task','Five','New','dbapi:a',NULL,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,NULL,NULL),
 		 ('dbapi','DBAPI',6,'Task','Six','Closed','dbapi:a',2,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,now(),'deleted'),
 		 ('dbapi','DBAPI',7,'Task','Seven','Removed','dbapi:a',2,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,NULL,NULL),
 		 ('dbapi','DBAPI',8,'Task','Eight','Removed','dbapi:a',2,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,now(),'not_listed'),
 		 ('dbapi','DBAPI',9,'Task','Nine','Active','dbapi:a',6,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,NULL,NULL),
+		 ('dbapi','DBAPI',10,'User Story','Ten','New','dbapi:a',NULL,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,NULL,NULL),
 		 ('dbapi','OTHER',1,'Feature','Other one','New','unassigned',NULL,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,NULL,NULL),
 		 ('dbapi','OTHER',2,'Feature','Other two','New','unassigned',NULL,NULL,NULL,NULL,'','2026-01-01','2026-01-01',3,NULL,NULL)`,
 		`INSERT INTO work_item_tags (organization, project, work_item_id, tag, tag_key, tag_value) VALUES
@@ -112,10 +113,10 @@ func TestWorkItemsOnDatabase(t *testing.T) {
 		removed, gone bool
 		w             want
 	}{
-		"neither":       {false, false, want{[]int{1, 2, 3, 5, 9}, 2, 2, 2, 2, 2}},
-		"removed":       {true, false, want{[]int{1, 2, 3, 4, 5, 7, 9}, 0, 2, 3, 3, 2}},
-		"gone":          {false, true, want{[]int{1, 2, 3, 5, 6, 9}, 3, 0, 2, 3, 3}},
-		"removed, gone": {true, true, want{[]int{1, 2, 3, 4, 5, 6, 7, 8, 9}, 0, 0, 3, 4, 3}},
+		"neither":       {false, false, want{[]int{1, 2, 3, 5, 9, 10}, 2, 2, 2, 2, 2}},
+		"removed":       {true, false, want{[]int{1, 2, 3, 4, 5, 7, 9, 10}, 0, 2, 3, 3, 2}},
+		"gone":          {false, true, want{[]int{1, 2, 3, 5, 6, 9, 10}, 3, 0, 2, 3, 3}},
+		"removed, gone": {true, true, want{[]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, 0, 0, 3, 4, 3}},
 	}
 	for name, c := range cases {
 		o := base
@@ -224,8 +225,8 @@ func TestQualityOnDatabase(t *testing.T) {
 	if detail["n"] != 1 || q.Findings[0].FirstSeen.Format("2006-01-02") != "2026-12-01" {
 		t.Errorf("detail %s first %v", q.Findings[0].Detail, q.Findings[0].FirstSeen)
 	}
-	// Live: 1,2,3,4,5,7,9; removed 4,7; gone 6,8; bugs without a parent that are not removed: 3 only.
-	if q.Stats != (QualityStats{Items: 7, Removed: 2, Gone: 2, BugsWithoutParent: 1}) {
+	// Live: 1,2,3,4,5,7,9,10; removed 4,7; gone 6,8; bugs without a parent that are not removed: 3 only.
+	if q.Stats != (QualityStats{Items: 8, Removed: 2, Gone: 2, BugsWithoutParent: 1}) {
 		t.Errorf("stats %+v", q.Stats)
 	}
 }
@@ -340,4 +341,66 @@ func mustExec(t *testing.T, s *Store, q string) int64 {
 		t.Fatalf("%v\n%s", err, q)
 	}
 	return tag.RowsAffected()
+}
+
+// The cap is a safety valve that must drop the oldest items, never the newest.
+func TestWorkItemsCapKeepsNewestOnDatabase(t *testing.T) {
+	s := testDB(t)
+	seedWorkItemDB(t, s)
+	// Item 7 is the newest, then 2, then 9; the rest keep the seed date.
+	mustExec(t, s, `UPDATE work_item_snapshot SET changed_at = '2026-12-20' WHERE project = 'DBAPI' AND work_item_id = 7`)
+	mustExec(t, s, `UPDATE work_item_snapshot SET changed_at = '2026-12-10' WHERE project = 'DBAPI' AND work_item_id = 2`)
+	mustExec(t, s, `UPDATE work_item_snapshot SET changed_at = '2026-12-05' WHERE project = 'DBAPI' AND work_item_id = 9`)
+	o := WorkItemsOptions{Organization: dbOrg, Project: dbProj, Today: dbToday, IncludeRemoved: true, IncludeGone: true, Limit: 3}
+	d, err := s.WorkItems(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Truncated || !reflect.DeepEqual(itemIDs(d), []int{2, 7, 9}) {
+		t.Errorf("truncated %v, kept %v; want the three newest 2, 7, 9", d.Truncated, itemIDs(d))
+	}
+	// Exactly at the cap is not truncated.
+	o.Limit = 10
+	if d, _ = s.WorkItems(context.Background(), o); d.Truncated || len(d.Items) != 10 {
+		t.Errorf("at the cap: truncated %v items %d", d.Truncated, len(d.Items))
+	}
+}
+
+// An identity merged into another shows as the canonical person: one entry in people, and
+// items of both point at it.
+func TestWorkItemsRespectMergedIdentitiesOnDatabase(t *testing.T) {
+	s := testDB(t)
+	seedWorkItemDB(t, s)
+	ctx := context.Background()
+	mustExec(t, s, `UPDATE work_item_snapshot SET assignee_identity_id = 'dbapi:c' WHERE project = 'DBAPI' AND work_item_id = 3`)
+	o := WorkItemsOptions{Organization: dbOrg, Project: dbProj, Today: dbToday}
+	before, err := s.WorkItemsTag(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `INSERT INTO identity_merges (identity_id, canonical_identity_id) VALUES ('dbapi:c', 'dbapi:b')`)
+	if after, _ := s.WorkItemsTag(ctx, o); after == before {
+		t.Error("merging an identity must change the tag")
+	}
+	d, err := s.WorkItems(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var three, two WorkItem
+	for _, it := range d.Items {
+		switch it.ID {
+		case 3:
+			three = it
+		case 2:
+			two = it
+		}
+	}
+	for _, p := range d.People {
+		if p.ID == "dbapi:c" {
+			t.Errorf("the merged identity must not appear in people: %+v", d.People)
+		}
+	}
+	if three.Assignee < 0 || d.People[three.Assignee].ID != "dbapi:b" || three.Assignee != two.Assignee {
+		t.Errorf("items 2 and 3 should share the canonical person: %+v %+v in %+v", two, three, d.People)
+	}
 }

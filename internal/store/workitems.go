@@ -524,13 +524,13 @@ func (s *Store) WorkItemsTag(ctx context.Context, o WorkItemsOptions) (string, e
 		err = tx.QueryRow(ctx, `SELECT
 			count(*) FILTER (WHERE s.gone_at IS NOT NULL AND NOT $3),
 			count(*) FILTER (WHERE NOT (s.gone_at IS NOT NULL AND NOT $3) AND coalesce(st.category, '') = 'Removed' AND NOT $4),
-			coalesce(sum(hashtextextended(jsonb_build_array(s.work_item_id, s.work_item_type, s.title, s.state, coalesce(im.canonical_identity_id, s.assignee_identity_id),
-				i.display_name, i.is_service, s.parent_id, s.iteration_path, s.area_path, s.priority, s.changed_at, s.gone_reason, coalesce(st.category, ''))::text, 0)), 0)::text,
-			(SELECT coalesce(sum(hashtextextended(jsonb_build_array(t.work_item_id, t.tag, t.tag_key, t.tag_value)::text, 0)), 0)::text
+			coalesce(sum(hash_record_extended(row(s.work_item_id, s.work_item_type, s.title, s.state, coalesce(im.canonical_identity_id, s.assignee_identity_id),
+				i.display_name, i.is_service, s.parent_id, s.iteration_path, s.area_path, s.priority, s.changed_at, s.gone_reason, coalesce(st.category, '')), 0)), 0)::text,
+			(SELECT coalesce(sum(hash_record_extended(row(t.work_item_id, t.tag, t.tag_key, t.tag_value), 0)), 0)::text
 				FROM work_item_tags t WHERE t.organization = $1 AND t.project = $2),
-			(SELECT coalesce(sum(hashtextextended(jsonb_build_array(v.work_item_type, v.state, v.category, v.color, v.sort_order)::text, 0)), 0)::text
+			(SELECT coalesce(sum(hash_record_extended(row(v.work_item_type, v.state, v.category, v.color, v.sort_order), 0)), 0)::text
 				FROM work_item_type_states v WHERE v.organization = $1 AND v.project = $2)
-			|| '/' || (SELECT coalesce(sum(hashtextextended(jsonb_build_array(n.path, n.depth, n.start_date, n.finish_date)::text, 0)), 0)::text
+			|| '/' || (SELECT coalesce(sum(hash_record_extended(row(n.path, n.depth, n.start_date, n.finish_date), 0)), 0)::text
 				FROM iterations n WHERE n.organization = $1 AND n.project = $2)
 			FROM work_item_snapshot s `+stateJoin+`
 			LEFT JOIN identity_merges im ON im.identity_id = s.assignee_identity_id
@@ -716,7 +716,7 @@ func (s *Store) QualityTag(ctx context.Context, o WorkItemsOptions) (string, err
 		var open, resolved int
 		var fp, stats string
 		err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE resolved_at IS NULL), count(*) FILTER (WHERE resolved_at IS NOT NULL),
-				coalesce(sum(hashtextextended(jsonb_build_array(rule_id, work_item_id, detail, first_seen_at, resolved_at)::text, 0)), 0)::text
+				coalesce(sum(hash_record_extended(row(rule_id, work_item_id, detail, first_seen_at, resolved_at), 0)), 0)::text
 			FROM work_item_findings WHERE organization = $1 AND project = $2
 				AND (resolved_at IS NULL OR resolved_at > now() - make_interval(days => $3))`, org, project, ResolvedFindingDays).Scan(&open, &resolved, &fp)
 		if err != nil {
