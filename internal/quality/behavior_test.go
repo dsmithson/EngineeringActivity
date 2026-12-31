@@ -232,6 +232,47 @@ func TestCurrentIterationUsesTheGivenDate(t *testing.T) {
 	}
 }
 
+// Release tags are inherited as on the board (resolveTag in the pages' model): the nearest parent
+// with a tag counts, and the chain ends at a Removed or gone parent, whatever is above it.
+func TestReleaseInheritanceStopsAtRemovedAndGoneParents(t *testing.T) {
+	s := newScene(t, "INHERIT")
+	s.exec(`INSERT INTO iterations (organization, project, path, name, depth, start_date, finish_date)
+		VALUES ($1, $2, $2 || '\Sprint 1', 'Sprint 1', 1, '2026-03-02', '2026-03-15')`, s.org, s.proj)
+	const release = "release:3.2.0"
+	// Each parent is outside the sprint, so only the stories and tasks can be flagged.
+	s.item(1, "Epic", "Active", nil, release)
+	s.item(10, "Feature", "Active", 1, "")
+	s.item(11, "User Story", "Active", 10, "", "Sprint 1") // grandparent, through a live parent
+	s.item(20, "Feature", "Closed", nil, release)
+	s.item(21, "User Story", "Active", 20, "", "Sprint 1") // closed parents count
+	s.item(30, "Feature", "Parked", nil, release)
+	s.item(31, "User Story", "Active", 30, "", "Sprint 1") // so do parents in an unknown state
+
+	s.item(40, "Feature", "Removed", nil, release)
+	s.item(41, "User Story", "Active", 40, "", "Sprint 1") // only a Removed parent has the tag: flagged
+	s.item(42, "Task", "Active", 41, "", "Sprint 1")       // the same one level down: flagged
+	s.item(43, "User Story", "Active", 40, release, "Sprint 1")
+	s.item(44, "Task", "Active", 43, "", "Sprint 1") // found before the Removed parent
+	s.item(50, "Feature", "Removed", 1, "")
+	s.item(51, "User Story", "Active", 50, "", "Sprint 1") // the grandparent above a Removed parent: flagged
+
+	s.item(60, "Feature", "Active", nil, release)
+	s.item(61, "User Story", "Active", 60, "", "Sprint 1") // only a gone parent has the tag: flagged
+	s.item(70, "Feature", "Active", 1, "")
+	s.item(71, "User Story", "Active", 70, "", "Sprint 1") // the grandparent above a gone parent: flagged
+	s.exec(`UPDATE work_item_snapshot SET gone_at = now(), gone_reason = 'deleted'
+		WHERE organization = $1 AND project = $2 AND work_item_id IN (60, 70)`, s.org, s.proj)
+
+	if _, err := Run(s.ctx, s.tx, s.org, s.proj, "2026-03-04"); err != nil {
+		t.Fatal(err)
+	}
+	s.expect("no-release-current-iteration", 41, 42, 51, 61, 71)
+	// The rules that compare a parent with its children leave out Removed and gone ones as well.
+	s.expect("release-mismatch")
+	s.expect("parent-without-release-mixed")
+	s.expect("parent-without-release-single")
+}
+
 func TestVersionTags(t *testing.T) {
 	s := newScene(t, "VERSIONS")
 	s.item(1, "Bug", "Active", nil, "v3.2.0; release:1.0")
